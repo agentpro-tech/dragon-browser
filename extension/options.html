@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dragon Browser connection</title>
+<style>body{font:15px system-ui;max-width:680px;margin:48px auto;padding:0 20px;color:#172033}label{display:block;font-weight:650;margin:20px 0 8px}input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #aab3c2;border-radius:7px;font:14px ui-monospace,monospace}button{margin-top:14px;padding:9px 16px;border:0;border-radius:7px;background:#275efe;color:#fff;font-weight:650}p{line-height:1.5}.muted{color:#687386}#status{min-height:1.5em}</style></head>
+<body><h1>Dragon Browser connection</h1>
+<p>Connect this extension to the Dragon runtime on this Mac. A dialog on the Mac asks you to allow it once.</p>
+<button id="connect">Connect</button><p id="connectStatus" role="status"></p>
+<p class="muted">Or paste the bearer token printed by the bridge. It is stored only in Chrome extension storage and sent to the local WebSocket bridge.</p>
+<label for="token">Bridge token</label><input id="token" type="password" autocomplete="off" spellcheck="false"><button id="save">Save token</button><p id="status" role="status"></p>
+<h2>Phones</h2><p class="muted">Test web apps on a phone. The Chrome lane works now; the Android and iOS lanes need tools on this Mac. Dragon installs what it may install, under ~/.dragon-browser/mobile.</p>
+<button id="phonesCheck">Check phones</button><div id="phones"></div><p id="phonesStatus" role="status"></p>
+<script src="options.js"></script><script src="options-phones.js"></script></body></html>

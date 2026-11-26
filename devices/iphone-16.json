@@ -1,0 +1,36 @@
+{
+  "id": "iphone-16",
+  "name": "iPhone 16",
+  "aliases": [
+    "iphone"
+  ],
+  "platform": "ios",
+  "lanes": [
+    "emu",
+    "ios"
+  ],
+  "viewport": {
+    "w": 393,
+    "h": 852,
+    "dpr": 3
+  },
+  "identity": {
+    "kind": "safari-ios",
+    "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    "platform": "iPhone"
+  },
+  "safeArea": {
+    "top": 59,
+    "right": 0,
+    "bottom": 34,
+    "left": 0
+  },
+  "ios": {
+    "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+    "runtime": "latest"
+  },
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null,
+  "note": "Numbers are the published screen size of this model; calibrated:false until device.calibrate measures them on the real simulator/emulator (BA-1.9 FR-M1.1)."
+}

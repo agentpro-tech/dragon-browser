@@ -1,0 +1,36 @@
+{
+  "id": "iphone-se-3",
+  "name": "iPhone SE (3rd gen)",
+  "aliases": [
+    "iphone-se"
+  ],
+  "platform": "ios",
+  "lanes": [
+    "emu",
+    "ios"
+  ],
+  "viewport": {
+    "w": 375,
+    "h": 667,
+    "dpr": 2
+  },
+  "identity": {
+    "kind": "safari-ios",
+    "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    "platform": "iPhone"
+  },
+  "safeArea": {
+    "top": 20,
+    "right": 0,
+    "bottom": 0,
+    "left": 0
+  },
+  "ios": {
+    "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation",
+    "runtime": "latest"
+  },
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null,
+  "note": "Numbers are the published screen size of this model; calibrated:false until device.calibrate measures them on the real simulator/emulator (BA-1.9 FR-M1.1)."
+}

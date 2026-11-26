@@ -1,0 +1,20 @@
+{
+  "id": "generic-phone-360",
+  "name": "Generic phone 360",
+  "platform": "generic",
+  "lanes": [
+    "emu"
+  ],
+  "viewport": {
+    "w": 360,
+    "h": 800,
+    "dpr": 3
+  },
+  "identity": {
+    "kind": "chrome-android"
+  },
+  "note": "Matches qa-gui RESPONSIVE_MATRIX row phone-360.",
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null
+}

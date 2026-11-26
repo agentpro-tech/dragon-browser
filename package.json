@@ -1,0 +1,40 @@
+{
+  "name": "dragon-browser",
+  "version": "2.1.0",
+  "private": false,
+  "type": "commonjs",
+  "description": "Local-first MCP browser control for your real Chrome — zero npm deps, Network X-Ray, 1-tap Human Handoff, and APFS CoW forks.",
+  "license": "MIT",
+  "homepage": "https://dragon.agentpro.tech",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/agentpro-tech/dragon-browser.git"
+  },
+  "bugs": {
+    "url": "https://github.com/agentpro-tech/dragon-browser/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "chrome",
+    "browser-automation",
+    "cdp",
+    "claude-code",
+    "codex",
+    "cursor",
+    "webmcp",
+    "qa",
+    "local-first"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "dragon-browser": "bin/dragon-browser.mjs"
+  },
+  "scripts": {
+    "start": "node bin/dragon-browser.mjs start",
+    "mcp": "node bin/dragon-browser.mjs mcp",
+    "status": "node bin/dragon-browser.mjs status"
+  }
+}

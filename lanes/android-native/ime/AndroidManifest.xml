@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dragon IME: a keyboard with no keys. Dragon types into native Android apps through it, because
+     `adb shell input text` cannot send Unicode (no Vietnamese). Installed only into Dragon's own
+     emulators, never on a phone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.dragon.ime" android:versionCode="1" android:versionName="1.10.0">
+  <application android:label="Dragon IME">
+    <service android:name=".DragonIme" android:exported="true" android:label="Dragon IME"
+        android:permission="android.permission.BIND_INPUT_METHOD">
+      <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
+      <meta-data android:name="android.view.im" android:resource="@xml/method" />
+    </service>
+  </application>
+</manifest>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dragon UI server (1.10): reads every window's accessibility tree and injects touches without
+     waiting for the screen to go idle. Started by Dragon with `am instrument`; installed only into
+     Dragon's own emulators. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.dragon.uiserver" android:versionCode="2" android:versionName="1.11.0">
+  <application android:label="Dragon UI server" />
+  <instrumentation android:name=".Server" android:targetPackage="app.dragon.uiserver" android:label="Dragon UI server" />
+</manifest>

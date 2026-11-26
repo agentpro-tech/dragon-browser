@@ -1,0 +1,32 @@
+{
+  "receipts": {
+    "required": ["gitleaks", "semgrep", "osv-scanner", "node"]
+  },
+  "timeouts": {
+    "layers": {
+      "secret": 300000,
+      "sast": 900000,
+      "cve": 300000,
+      "coverage": 300000
+    },
+    "total": 1800000
+  },
+  "stability": {
+    "runs": 2
+  },
+  "coverage": {
+    "threshold": 80,
+    "testFiles": ["apps/dragon-browser/tests/*.test.mjs"]
+  },
+  "threat_model": {
+    "path": "apps/dragon-browser/docs/threat-model-mobile-emulation.json"
+  },
+  "security_product_path": {
+    "tests": ["apps/dragon-browser/tests/b2-emulate-viewport.test.mjs"]
+  },
+  "cve": {
+    "reachability": {
+      "blocking": "called"
+    }
+  }
+}

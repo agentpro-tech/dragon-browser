@@ -1,0 +1,11 @@
+{
+  "id": "dragon-browser",
+  "name": "Dragon Browser",
+  "version": "2.1.0",
+  "entry": "server.js",
+  "port": 9233,
+  "minShellVersion": "0.1.0",
+  "permissions": ["network"],
+  "desc": "Browser control service — trusted input, vision, obstacle handling. One bridge for all Dragon apps.",
+  "icon": "icons/icon128.png"
+}

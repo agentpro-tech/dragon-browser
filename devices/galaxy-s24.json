@@ -1,0 +1,30 @@
+{
+  "id": "galaxy-s24",
+  "name": "Samsung Galaxy S24",
+  "aliases": [
+    "galaxy"
+  ],
+  "platform": "android",
+  "lanes": [
+    "emu",
+    "android"
+  ],
+  "viewport": {
+    "w": 360,
+    "h": 780,
+    "dpr": 3
+  },
+  "identity": {
+    "kind": "chrome-android",
+    "model": "SM-S921B",
+    "androidVersion": "14"
+  },
+  "android": {
+    "hardware": "custom-1080x2340-480dpi",
+    "systemImage": "system-images;android-34;google_apis_playstore;arm64-v8a"
+  },
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null,
+  "note": "Numbers are the published screen size of this model; calibrated:false until device.calibrate measures them on the real simulator/emulator (BA-1.9 FR-M1.1)."
+}

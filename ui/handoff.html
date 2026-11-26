@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Dragon 2.0 — 1-Tap Human Relay</title>
+<style>
+  :root { --bg:#090d16; --card:#121929; --border:#25324a; --text:#f1f5f9; --muted:#94a3b8; --ok:#22c55e; --danger:#ef4444; --accent:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); min-height:100dvh; display:flex; flex-direction:column; }
+  header { padding:14px 16px; background:var(--card); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
+  h1 { margin:0; font-size:16px; }
+  .badge { font-size:12px; padding:4px 10px; border-radius:999px; background:#1d2a44; color:var(--accent); }
+  main { flex:1; padding:14px; display:flex; flex-direction:column; gap:12px; max-width:680px; width:100%; margin:0 auto; }
+  .reason { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; font-size:14px; }
+  .stage { position:relative; background:#000; border:1px solid var(--border); border-radius:12px; overflow:hidden; touch-action:none; }
+  canvas { display:block; width:100%; height:auto; touch-action:none; cursor:crosshair; }
+  .controls { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  button { padding:14px; border:0; border-radius:10px; font-size:15px; font-weight:700; cursor:pointer; }
+  .btn-ok { background:var(--ok); color:#041a0d; }
+  .btn-abort { background:var(--danger); color:#fff; }
+  .otp-row { display:flex; gap:8px; }
+  input { flex:1; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:15px; }
+  .btn-send { background:var(--accent); color:#04131f; padding:12px 16px; }
+  #status { font-size:12px; color:var(--muted); text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dragon 2.0 · 1-Tap Handoff</h1>
+  <span id="queue-badge" class="badge">Live</span>
+</header>
+<main>
+  <div class="reason" id="reason">Đang kết nối khung tương tác trực tiếp…</div>
+  <div class="stage">
+    <canvas id="vp" width="640" height="400"></canvas>
+  </div>
+  <div class="otp-row">
+    <input id="type-input" placeholder="Nhập mã OTP / văn bản nếu cần…" autocomplete="one-time-code" />
+    <button class="btn-send" id="btn-type">Gửi chữ</button>
+  </div>
+  <div class="controls">
+    <button class="btn-ok" id="btn-done">Xong — Chạy tiếp</button>
+    <button class="btn-abort" id="btn-abort">Hủy thao tác</button>
+  </div>
+  <div id="status">Chạm trực tiếp vào màn hình phía trên để hoàn thành xác minh.</div>
+</main>
+<script>
+  const qs = new URLSearchParams(location.search);
+  const token = qs.get('t') || '';
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${proto}//${location.host}${location.pathname}/ws?t=${encodeURIComponent(token)}`;
+  const canvas = document.getElementById('vp');
+  const ctx = canvas.getContext('2d');
+  const statusEl = document.getElementById('status');
+  const ws = new WebSocket(wsUrl);
+
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'meta') {
+      document.getElementById('reason').textContent = `[${String(msg.kind || '').toUpperCase()}] ${msg.reason || ''}`;
+      document.getElementById('queue-badge').textContent = `Hàng đợi: ${msg.queueSize || 1}`;
+    } else if (msg.type === 'frame' && msg.dataUrl) {
+      const img = new Image();
+      img.onload = () => {
+        canvas.width = img.width || 640;
+        canvas.height = img.height || 400;
+        ctx.drawImage(img, 0, 0);
+      };
+      img.src = msg.dataUrl;
+    } else if (msg.type === 'ack') {
+      statusEl.textContent = msg.ok ? `Đã thực hiện: ${msg.dispatched || msg.outcome || 'ok'}` : `Lỗi: ${msg.code || 'failed'}`;
+    }
+  };
+  ws.onclose = () => { statusEl.textContent = 'Phiên handoff đã đóng.'; };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    const r = canvas.getBoundingClientRect();
+    const nx = (e.clientX - r.left) / Math.max(1, r.width);
+    const ny = (e.clientY - r.top) / Math.max(1, r.height);
+    ws.send(JSON.stringify({ type: 'click', nx, ny, fullViewport: true, vw: canvas.width, vh: canvas.height }));
+  });
+  document.getElementById('btn-type').onclick = () => {
+    const text = document.getElementById('type-input').value;
+    if (text) ws.send(JSON.stringify({ type: 'type', text }));
+  };
+  document.getElementById('btn-done').onclick = () => ws.send(JSON.stringify({ type: 'resolve', outcome: 'completed' }));
+  document.getElementById('btn-abort').onclick = () => ws.send(JSON.stringify({ type: 'resolve', outcome: 'aborted' }));
+</script>
+</body>
+</html>

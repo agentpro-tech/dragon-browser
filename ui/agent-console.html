@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Dragon 2.0 — Autonomous Web Console</title>
+<style>
+  :root { --bg:#0b0f17; --panel:#121826; --border:#232d42; --text:#e5ecf6; --muted:#93a4be; --accent:#22d3ee; --ok:#34d399; --warn:#fbbf24; --danger:#f87171; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:16px 24px; border-bottom:1px solid var(--border); background:var(--panel); }
+  h1 { margin:0; font-size:18px; letter-spacing:-0.01em; }
+  .pill { font-size:12px; padding:4px 10px; border-radius:999px; background:#1c2538; color:var(--accent); }
+  main { max-width:980px; margin:24px auto; padding:0 16px; display:grid; gap:16px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  input, select, textarea { background:#0d1320; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font:inherit; }
+  input:focus, textarea:focus { outline:1px solid var(--accent); }
+  textarea { width:100%; min-height:74px; resize:vertical; }
+  button { background:var(--accent); color:#04111a; border:0; border-radius:8px; padding:10px 16px; font-weight:600; cursor:pointer; }
+  button.secondary { background:#1f293d; color:var(--text); }
+  button.danger { background:var(--danger); color:#fff; }
+  pre { background:#080c14; border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; max-height:300px; font-size:12px; color:#cbd5e1; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:11px; background:#1b2436; color:var(--ok); margin-right:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dragon 2.0 · Autonomous Web OS Console</h1>
+  <div class="row">
+    <span id="budget-pill" class="pill">Budget: loading…</span>
+    <button class="danger" id="btn-refresh">Refresh Status</button>
+  </div>
+</header>
+<main>
+  <section class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+      <strong>1. Bridge Token &amp; Dual-Mode LLM Auth (OAuth MIXER / BYOK)</strong>
+      <span id="auth-badges"></span>
+    </div>
+    <div class="row">
+      <input id="rpc-token" type="password" placeholder="Bridge Bearer Token (local session)" style="flex:1;min-width:240px;" />
+      <select id="auth-mode">
+        <option value="auto">Auto (MIXER OAuth → BYOK)</option>
+        <option value="mixer_oauth">MIXER Local OAuth (ChatGPT / Claude)</option>
+        <option value="byok">Direct API (BYOK)</option>
+      </select>
+      <select id="engine">
+        <option value="codex">codex (ChatGPT OAuth)</option>
+        <option value="claude">claude (Claude OAuth)</option>
+        <option value="openai">openai (BYOK)</option>
+        <option value="anthropic">anthropic (BYOK)</option>
+        <option value="gemini">gemini (BYOK)</option>
+      </select>
+    </div>
+  </section>
+
+  <section class="card">
+    <strong>2. Giao việc cho Native Agent (dragon.task.start)</strong>
+    <div style="margin-top:10px;display:grid;gap:10px;">
+      <input id="start-url" placeholder="URL bắt đầu (ví dụ: https://example.com)" />
+      <textarea id="goal" placeholder="Mô tả việc cần làm bằng tiếng Việt hoặc tiếng Anh…"></textarea>
+      <div class="row">
+        <button id="btn-run">Chạy Native Agent</button>
+        <button class="secondary" id="btn-handoffs">Xem hàng đợi Handoff</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <strong>3. Live Task Output &amp; Handoff Queue</strong>
+    <pre id="out">Sẵn sàng. Nhập Bearer Token từ ~/.dragon-browser/auth/token và bấm Refresh Status.</pre>
+  </section>
+</main>
+<script>
+  const out = document.getElementById('out');
+  const tokenEl = document.getElementById('rpc-token');
+  async function rpc(method, params = {}) {
+    const r = await fetch('/rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tokenEl.value.trim() },
+      body: JSON.stringify({ method, params }),
+    });
+    return r.json();
+  }
+  async function refresh() {
+    const [st, au] = await Promise.all([rpc('v2.status'), rpc('auth.status')]);
+    if (st && st.result && st.result.budget) {
+      document.getElementById('budget-pill').textContent = `Budget: $${st.result.budget.totalUsd} / $${st.result.budget.capUsd}`;
+    }
+    const badges = document.getElementById('auth-badges');
+    badges.innerHTML = '';
+    if (au && au.result && au.result.modes) {
+      const m = au.result.modes;
+      const b1 = document.createElement('span');
+      b1.className = 'badge';
+      b1.textContent = m.mixerOAuth.available ? 'MIXER OAuth Ready' : 'MIXER Offline';
+      badges.appendChild(b1);
+      const b2 = document.createElement('span');
+      b2.className = 'badge';
+      b2.textContent = 'BYOK: ' + (m.byok.configuredProviders.join(', ') || 'none');
+      badges.appendChild(b2);
+    }
+    out.textContent = JSON.stringify({ v2Status: st, authStatus: au }, null, 2);
+  }
+  document.getElementById('btn-refresh').onclick = refresh;
+  document.getElementById('btn-run').onclick = async () => {
+    out.textContent = 'Đang chạy task…';
+    const res = await rpc('dragon.task.start', {
+      goal: document.getElementById('goal').value.trim(),
+      startUrl: document.getElementById('start-url').value.trim() || undefined,
+      authMode: document.getElementById('auth-mode').value,
+      engine: document.getElementById('engine').value,
+    });
+    out.textContent = JSON.stringify(res, null, 2);
+  };
+  document.getElementById('btn-handoffs').onclick = async () => {
+    const res = await rpc('handoff.list');
+    out.textContent = JSON.stringify(res, null, 2);
+  };
+</script>
+</body>
+</html>

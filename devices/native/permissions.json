@@ -1,0 +1,11 @@
+{
+  "note": "BA-1.10 FR-N1.3: one permission name for both platforms. android = the runtime permissions `pm grant` gives; ios = the `xcrun simctl privacy` service. null = cannot be granted ahead on that platform (PERMISSION_NOT_GRANTABLE: tap the system dialog instead).",
+  "location":      { "android": ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"], "ios": "location" },
+  "location-always": { "android": ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION"], "ios": "location-always" },
+  "camera":        { "android": ["android.permission.CAMERA"], "ios": "camera" },
+  "microphone":    { "android": ["android.permission.RECORD_AUDIO"], "ios": "microphone" },
+  "photos":        { "android": ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO"], "ios": "photos" },
+  "contacts":      { "android": ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"], "ios": "contacts" },
+  "calendar":      { "android": ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"], "ios": "calendar" },
+  "notifications": { "android": ["android.permission.POST_NOTIFICATIONS"], "ios": null }
+}

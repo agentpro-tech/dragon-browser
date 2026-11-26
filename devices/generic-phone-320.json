@@ -1,0 +1,20 @@
+{
+  "id": "generic-phone-320",
+  "name": "Generic phone 320",
+  "platform": "generic",
+  "lanes": [
+    "emu"
+  ],
+  "viewport": {
+    "w": 320,
+    "h": 740,
+    "dpr": 3
+  },
+  "identity": {
+    "kind": "chrome-android"
+  },
+  "note": "Matches qa-gui RESPONSIVE_MATRIX row phone-320; identity is the 1.8.1 Android default.",
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null
+}

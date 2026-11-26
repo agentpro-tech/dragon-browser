@@ -1,0 +1,21 @@
+{
+  "id": "generic-phone-landscape",
+  "name": "Generic phone landscape",
+  "platform": "generic",
+  "lanes": [
+    "emu"
+  ],
+  "viewport": {
+    "w": 360,
+    "h": 800,
+    "dpr": 3
+  },
+  "defaultOrientation": "landscape",
+  "identity": {
+    "kind": "chrome-android"
+  },
+  "note": "Matches qa-gui RESPONSIVE_MATRIX row phone-landscape (800x360).",
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null
+}

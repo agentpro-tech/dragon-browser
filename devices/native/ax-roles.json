@@ -1,0 +1,19 @@
+{
+  "note": "BA-1.10 FR-N2.2: a native element's role, from its Android class (last segment) or its iOS element type. Read by native-lane.cjs; an unknown class falls back to 'button' when the element is clickable, 'textbox' when editable, else 'generic'.",
+  "android": {
+    "Button": "button", "ImageButton": "button", "MaterialButton": "button", "FloatingActionButton": "button", "CompoundButton": "button",
+    "EditText": "textbox", "AutoCompleteTextView": "textbox", "MultiAutoCompleteTextView": "textbox", "TextInputEditText": "textbox", "SearchView": "searchbox",
+    "TextView": "text", "CheckedTextView": "checkbox",
+    "CheckBox": "checkbox", "Switch": "switch", "SwitchCompat": "switch", "SwitchMaterial": "switch", "ToggleButton": "switch", "RadioButton": "radio",
+    "ImageView": "image", "SeekBar": "slider", "RatingBar": "slider", "ProgressBar": "progressbar",
+    "Spinner": "combobox", "ListView": "list", "RecyclerView": "list", "GridView": "list", "ScrollView": "scrollable", "HorizontalScrollView": "scrollable", "NestedScrollView": "scrollable", "ViewPager": "scrollable",
+    "WebView": "webview", "TabWidget": "tablist", "DatePicker": "datepicker", "NumberPicker": "spinbutton", "TimePicker": "timepicker", "Toolbar": "toolbar"
+  },
+  "ios": {
+    "Button": "button", "Link": "link", "TextField": "textbox", "SecureTextField": "textbox", "TextView": "textbox", "SearchField": "searchbox",
+    "StaticText": "text", "Heading": "heading", "Image": "image", "Switch": "switch", "Toggle": "switch", "Slider": "slider", "Stepper": "spinbutton",
+    "Cell": "listitem", "Table": "list", "CollectionView": "list", "ScrollView": "scrollable", "Alert": "dialog", "Sheet": "dialog",
+    "TabBar": "tablist", "Tab": "tab", "NavigationBar": "toolbar", "Toolbar": "toolbar", "ProgressIndicator": "progressbar", "ActivityIndicator": "progressbar",
+    "DatePicker": "datepicker", "Picker": "combobox", "PickerWheel": "spinbutton", "SegmentedControl": "tablist", "WebView": "webview", "Map": "image"
+  }
+}

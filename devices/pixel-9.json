@@ -1,0 +1,31 @@
+{
+  "id": "pixel-9",
+  "name": "Google Pixel 9",
+  "aliases": [
+    "android",
+    "pixel"
+  ],
+  "platform": "android",
+  "lanes": [
+    "emu",
+    "android"
+  ],
+  "viewport": {
+    "w": 412,
+    "h": 923,
+    "dpr": 2.625
+  },
+  "identity": {
+    "kind": "chrome-android",
+    "model": "Pixel 9",
+    "androidVersion": "15"
+  },
+  "android": {
+    "hardware": "pixel_9",
+    "systemImage": "system-images;android-35;google_apis_playstore;arm64-v8a"
+  },
+  "defaultLane": "emu",
+  "calibrated": false,
+  "calibratedWith": null,
+  "note": "Numbers are the published screen size of this model; calibrated:false until device.calibrate measures them on the real simulator/emulator (BA-1.9 FR-M1.1)."
+}

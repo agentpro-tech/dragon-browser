@@ -1,0 +1,18 @@
+{
+  "note": "written by tools/build-android-native.mjs; sourceSha256 covers lanes/android-native/<name>/; signerSha256 is the helper key (~/.dragon-build/android-helpers.keystore, not in the repo)",
+  "helpers": {
+    "uiserver": {
+      "apk": "dragon-uiserver.apk",
+      "sourceSha256": "87864694060015d922f9af60bcdace54784b95334c8fd71b6d36f711ec6dab48",
+      "apkSha256": "3b92834f8ab2c69e5c5775c1b80304e8f3a7dc10fb616362092c294100d1e0e7",
+      "bytes": 16811
+    },
+    "ime": {
+      "apk": "dragon-ime.apk",
+      "sourceSha256": "6a19479c2bac784a3b868c94745a0112ba522cc3f1bfe727b8be965231571cc9",
+      "apkSha256": "ba4bfd708d0dff8f216685ec64c3b1b0bf5c65a846bc92ed19d0ff16a9513fcf",
+      "bytes": 12779
+    }
+  },
+  "signerSha256": "619c32c795637d3e14891932041a0fae2980eb9708f94e7b0ca2724040406ae6"
+}
