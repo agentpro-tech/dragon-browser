@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>Dragon 2.0 — 1-Tap Human Relay</title>
+<title>Dragon 2.1 — 1-Tap Human Relay</title>
 <style>
   :root { --bg:#090d16; --card:#121929; --border:#25324a; --text:#f1f5f9; --muted:#94a3b8; --ok:#22c55e; --danger:#ef4444; --accent:#38bdf8; }
   * { box-sizing:border-box; }
@@ -27,23 +27,23 @@
 </head>
 <body>
 <header>
-  <h1>Dragon 2.0 · 1-Tap Handoff</h1>
+  <h1>Dragon 2.1 · 1-Tap Handoff</h1>
   <span id="queue-badge" class="badge">Live</span>
 </header>
 <main>
-  <div class="reason" id="reason">Đang kết nối khung tương tác trực tiếp…</div>
+  <div class="reason" id="reason">Connecting to live interactive viewport…</div>
   <div class="stage">
     <canvas id="vp" width="640" height="400"></canvas>
   </div>
   <div class="otp-row">
-    <input id="type-input" placeholder="Nhập mã OTP / văn bản nếu cần…" autocomplete="one-time-code" />
-    <button class="btn-send" id="btn-type">Gửi chữ</button>
+    <input id="type-input" placeholder="Enter OTP / verification code if needed…" autocomplete="one-time-code" />
+    <button class="btn-send" id="btn-type">Send</button>
   </div>
   <div class="controls">
-    <button class="btn-ok" id="btn-done">Xong — Chạy tiếp</button>
-    <button class="btn-abort" id="btn-abort">Hủy thao tác</button>
+    <button class="btn-ok" id="btn-done">Done — Resume</button>
+    <button class="btn-abort" id="btn-abort">Abort Task</button>
   </div>
-  <div id="status">Chạm trực tiếp vào màn hình phía trên để hoàn thành xác minh.</div>
+  <div id="status">Tap directly on the live viewport above to complete verification.</div>
 </main>
 <script>
   const qs = new URLSearchParams(location.search);
@@ -59,7 +59,7 @@
     const msg = JSON.parse(ev.data);
     if (msg.type === 'meta') {
       document.getElementById('reason').textContent = `[${String(msg.kind || '').toUpperCase()}] ${msg.reason || ''}`;
-      document.getElementById('queue-badge').textContent = `Hàng đợi: ${msg.queueSize || 1}`;
+      document.getElementById('queue-badge').textContent = `Queue: ${msg.queueSize || 1}`;
     } else if (msg.type === 'frame' && msg.dataUrl) {
       const img = new Image();
       img.onload = () => {
@@ -69,10 +69,10 @@
       };
       img.src = msg.dataUrl;
     } else if (msg.type === 'ack') {
-      statusEl.textContent = msg.ok ? `Đã thực hiện: ${msg.dispatched || msg.outcome || 'ok'}` : `Lỗi: ${msg.code || 'failed'}`;
+      statusEl.textContent = msg.ok ? `Dispatched: ${msg.dispatched || msg.outcome || 'ok'}` : `Error: ${msg.code || 'failed'}`;
     }
   };
-  ws.onclose = () => { statusEl.textContent = 'Phiên handoff đã đóng.'; };
+  ws.onclose = () => { statusEl.textContent = 'Handoff session closed.'; };
 
   canvas.addEventListener('pointerdown', (e) => {
     const r = canvas.getBoundingClientRect();

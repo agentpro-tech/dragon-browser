@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Dragon 2.0 — Autonomous Web Console</title>
+<title>Dragon 2.1 — Autonomous Web OS Console</title>
 <style>
   :root { --bg:#0b0f17; --panel:#121826; --border:#232d42; --text:#e5ecf6; --muted:#93a4be; --accent:#22d3ee; --ok:#34d399; --warn:#fbbf24; --danger:#f87171; }
   * { box-sizing:border-box; }
@@ -26,7 +26,7 @@
 </head>
 <body>
 <header>
-  <h1>Dragon 2.0 · Autonomous Web OS Console</h1>
+  <h1>Dragon 2.1 · Autonomous Web OS Console</h1>
   <div class="row">
     <span id="budget-pill" class="pill">Budget: loading…</span>
     <button class="danger" id="btn-refresh">Refresh Status</button>
@@ -35,14 +35,14 @@
 <main>
   <section class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-      <strong>1. Bridge Token &amp; Dual-Mode LLM Auth (OAuth MIXER / BYOK)</strong>
+      <strong>1. Bridge Token &amp; Dual-Mode LLM Auth (Local OAuth / BYOK)</strong>
       <span id="auth-badges"></span>
     </div>
     <div class="row">
       <input id="rpc-token" type="password" placeholder="Bridge Bearer Token (local session)" style="flex:1;min-width:240px;" />
       <select id="auth-mode">
-        <option value="auto">Auto (MIXER OAuth → BYOK)</option>
-        <option value="mixer_oauth">MIXER Local OAuth (ChatGPT / Claude)</option>
+        <option value="auto">Auto (Local OAuth → BYOK)</option>
+        <option value="mixer_oauth">Local OAuth (ChatGPT / Claude)</option>
         <option value="byok">Direct API (BYOK)</option>
       </select>
       <select id="engine">
@@ -56,20 +56,20 @@
   </section>
 
   <section class="card">
-    <strong>2. Giao việc cho Native Agent (dragon.task.start)</strong>
+    <strong>2. Dispatch Native Agent Task (dragon.task.start)</strong>
     <div style="margin-top:10px;display:grid;gap:10px;">
-      <input id="start-url" placeholder="URL bắt đầu (ví dụ: https://example.com)" />
-      <textarea id="goal" placeholder="Mô tả việc cần làm bằng tiếng Việt hoặc tiếng Anh…"></textarea>
+      <input id="start-url" placeholder="Start URL (e.g. https://example.com)" />
+      <textarea id="goal" placeholder="Describe the browser task to execute…"></textarea>
       <div class="row">
-        <button id="btn-run">Chạy Native Agent</button>
-        <button class="secondary" id="btn-handoffs">Xem hàng đợi Handoff</button>
+        <button id="btn-run">Run Native Agent</button>
+        <button class="secondary" id="btn-handoffs">View Handoff Queue</button>
       </div>
     </div>
   </section>
 
   <section class="card">
     <strong>3. Live Task Output &amp; Handoff Queue</strong>
-    <pre id="out">Sẵn sàng. Nhập Bearer Token từ ~/.dragon-browser/auth/token và bấm Refresh Status.</pre>
+    <pre id="out">Ready. Enter your Bearer token from ~/.dragon-browser/auth/token and click Refresh Status.</pre>
   </section>
 </main>
 <script>
@@ -94,7 +94,7 @@
       const m = au.result.modes;
       const b1 = document.createElement('span');
       b1.className = 'badge';
-      b1.textContent = m.mixerOAuth.available ? 'MIXER OAuth Ready' : 'MIXER Offline';
+      b1.textContent = m.mixerOAuth.available ? 'Local OAuth Ready' : 'Local OAuth Offline';
       badges.appendChild(b1);
       const b2 = document.createElement('span');
       b2.className = 'badge';
@@ -105,7 +105,7 @@
   }
   document.getElementById('btn-refresh').onclick = refresh;
   document.getElementById('btn-run').onclick = async () => {
-    out.textContent = 'Đang chạy task…';
+    out.textContent = 'Running task…';
     const res = await rpc('dragon.task.start', {
       goal: document.getElementById('goal').value.trim(),
       startUrl: document.getElementById('start-url').value.trim() || undefined,
