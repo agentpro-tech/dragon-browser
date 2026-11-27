@@ -5,6 +5,7 @@
 One local-first MCP server and loopback bridge for **Claude Code**, **OpenAI Codex CLI**, **Cursor**, **Windsurf**, and **Google Antigravity** — built with **0 external npm dependencies** (pure Node.js 20+/24 built-ins).
 
 - **Website & Quickstart:** https://dragon.agentpro.tech
+- **npm Package:** https://www.npmjs.com/package/dragon-browser
 - **Chrome Web Store:** https://chromewebstore.google.com/detail/dragon-browser/dmgoldioklileddehbjpbfacojckfkjo
 - **Privacy Policy:** https://dragon.agentpro.tech/privacy
 
@@ -36,13 +37,13 @@ Extension ID: `dmgoldioklileddehbjpbfacojckfkjo`
 ### 2. Start the Local Bridge
 
 ```bash
-npx -y github:agentpro-tech/dragon-browser start
+npx -y dragon-browser start
 ```
 
 Verify readiness anytime:
 
 ```bash
-curl -s http://127.0.0.1:9233/status
+npx -y dragon-browser status
 # → {"ready": true, "bridgeVersion": "2.1.0", "versionMatch": true}
 ```
 
@@ -50,12 +51,12 @@ curl -s http://127.0.0.1:9233/status
 
 #### Claude Code
 ```bash
-claude mcp add dragon-browser -- npx -y github:agentpro-tech/dragon-browser mcp
+claude mcp add dragon-browser -- npx -y dragon-browser mcp
 ```
 
 #### OpenAI Codex CLI
 ```bash
-codex mcp add dragon-browser -- npx -y github:agentpro-tech/dragon-browser mcp
+codex mcp add dragon-browser -- npx -y dragon-browser mcp
 ```
 
 #### Cursor / Windsurf / Claude Desktop / Antigravity (`mcp.json`)
@@ -64,7 +65,7 @@ codex mcp add dragon-browser -- npx -y github:agentpro-tech/dragon-browser mcp
   "mcpServers": {
     "dragon-browser": {
       "command": "npx",
-      "args": ["-y", "github:agentpro-tech/dragon-browser", "mcp"],
+      "args": ["-y", "dragon-browser", "mcp"],
       "env": {
         "DRAGON_RPC": "http://127.0.0.1:9233/rpc"
       }
