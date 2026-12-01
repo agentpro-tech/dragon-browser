@@ -40,7 +40,7 @@ const ARCHIVE_ROOT = process.env.DRAGON_SKILLS_ARCHIVE_DIR ||
 }(ROOT, ARCHIVE_ROOT));
 
 const SECRET_REF_RE = /\{\{(secret:[\w.-]+)\}\}/g;
-const SECRET_FIELD_SOURCE = String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass\b|\bsecret\b|\bpin\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|\btoken\b`;
+const SECRET_FIELD_SOURCE = String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass(?!-(?:through|thru))\b|\bsecret\b|(?<![\w-])pin(?![\w-])|[-_\s]pin(?![\w-])|\bpin[-_]?(?:code|number|num)\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|(?<!design[-_\s])(?<!css[-_\s])(?<!theme[-_\s])(?<!color[-_\s])(?<!spacing[-_\s])\btoken\b`;
 // Same field-declared PII policy used by the extension's DOM/pixel boundary.
 // Values are converted to destination-supplied placeholders when a flow declares
 // one of these targets; ordinary page prose is never scanned.

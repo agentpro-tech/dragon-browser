@@ -868,58 +868,61 @@ function createLivingWorkspaces({ rootDir, handoffRelay = null, chromeBin = null
     };
   }
 
-  // 3) C2-grade privacy-masked captureEvidence (auto-masks passwords/secrets + custom selectors + domHash + accountIdentity)
-  async function captureEvidence({ name, toFile = null, maskSelectors = [], format = 'png', quality = 85 } = {}) {
+  // 3) captureEvidence (auto-masks passwords/secrets + custom selectors unless mask:false / maskMode:'off')
+  async function captureEvidence({ name, toFile = null, maskSelectors = [], format = 'png', quality = 85, mask, maskMode } = {}) {
     const clean = sanitizeName(name);
     const inst = live.get(clean);
     if (!inst) return { ok: false, code: 'WORKSPACE_NOT_RUNNING' };
 
+    const skipMask = mask === false || maskMode === 'off';
     const extraSelectors = Array.isArray(maskSelectors) ? maskSelectors.map(String).filter(Boolean) : [];
     const identity = await accountIdentity({ name: clean });
 
     const prep = await evalJs({
       name: clean,
       code: `(() => {
-        const baseSelectors = [
-          { sel: 'input[type="password"]', kind: 'secret' },
-          { sel: '[data-secret]', kind: 'secret' },
-          { sel: '[autocomplete*="password"]', kind: 'secret' },
-          { sel: '[data-pii]', kind: 'pii' },
-        ];
-        for (const s of ${JSON.stringify(extraSelectors)}) {
-          baseSelectors.push({ sel: s, kind: 'pii' });
-        }
-        const seen = new Set();
         const rects = [];
-        for (const item of baseSelectors) {
-          let nodes = [];
-          try { nodes = Array.from(document.querySelectorAll(item.sel)); } catch {}
-          for (const el of nodes) {
-            if (seen.has(el)) continue;
-            seen.add(el);
-            const r = el.getBoundingClientRect();
-            if (r.width > 0 && r.height > 0) {
-              rects.push({
-                kind: item.kind,
-                x: Math.round(r.x),
-                y: Math.round(r.y),
-                width: Math.round(r.width),
-                height: Math.round(r.height),
-              });
+        if (!${JSON.stringify(skipMask)}) {
+          const baseSelectors = [
+            { sel: 'input[type="password"]', kind: 'secret' },
+            { sel: '[data-secret]', kind: 'secret' },
+            { sel: '[autocomplete*="password"]', kind: 'secret' },
+            { sel: '[data-pii]', kind: 'pii' },
+          ];
+          for (const s of ${JSON.stringify(extraSelectors)}) {
+            baseSelectors.push({ sel: s, kind: 'pii' });
+          }
+          const seen = new Set();
+          for (const item of baseSelectors) {
+            let nodes = [];
+            try { nodes = Array.from(document.querySelectorAll(item.sel)); } catch {}
+            for (const el of nodes) {
+              if (seen.has(el)) continue;
+              seen.add(el);
+              const r = el.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                rects.push({
+                  kind: item.kind,
+                  x: Math.round(r.x),
+                  y: Math.round(r.y),
+                  width: Math.round(r.width),
+                  height: Math.round(r.height),
+                });
+              }
             }
           }
+          const old = document.getElementById('__dragon_ws_mask_layer');
+          if (old) old.remove();
+          const layer = document.createElement('div');
+          layer.id = '__dragon_ws_mask_layer';
+          layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+          for (const b of rects) {
+            const box = document.createElement('div');
+            box.style.cssText = 'position:fixed;background:#000;left:' + b.x + 'px;top:' + b.y + 'px;width:' + b.width + 'px;height:' + b.height + 'px;';
+            layer.appendChild(box);
+          }
+          document.documentElement.appendChild(layer);
         }
-        const old = document.getElementById('__dragon_ws_mask_layer');
-        if (old) old.remove();
-        const layer = document.createElement('div');
-        layer.id = '__dragon_ws_mask_layer';
-        layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-        for (const b of rects) {
-          const box = document.createElement('div');
-          box.style.cssText = 'position:fixed;background:#000;left:' + b.x + 'px;top:' + b.y + 'px;width:' + b.width + 'px;height:' + b.height + 'px;';
-          layer.appendChild(box);
-        }
-        document.documentElement.appendChild(layer);
         // Structural DOM digest (tags, ids, classes, text lengths — NEVER input values)
         const parts = [location.pathname, String(innerWidth) + 'x' + String(innerHeight)];
         const all = document.querySelectorAll('body *');
@@ -945,10 +948,12 @@ function createLivingWorkspaces({ rootDir, handoffRelay = null, chromeBin = null
     try {
       shot = await screenshot({ name: clean, toFile, format, quality });
     } finally {
-      await evalJs({
-        name: clean,
-        code: "(() => { const el = document.getElementById('__dragon_ws_mask_layer'); if (el) el.remove(); return true; })()",
-      }).catch(() => {});
+      if (!skipMask) {
+        await evalJs({
+          name: clean,
+          code: "(() => { const el = document.getElementById('__dragon_ws_mask_layer'); if (el) el.remove(); return true; })()",
+        }).catch(() => {});
+      }
     }
 
     if (!shot || !shot.ok) return shot || { ok: false, code: 'CAPTURE_FAILED' };
@@ -960,7 +965,8 @@ function createLivingWorkspaces({ rootDir, handoffRelay = null, chromeBin = null
     return {
       ok: true,
       workspace: clean,
-      privacyMasked: true,
+      privacyMasked: !skipMask,
+      maskMode: skipMask ? 'off' : 'strict',
       maskedRects: prep.value.rects,
       domHash,
       sha256,

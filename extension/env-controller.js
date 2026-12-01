@@ -381,6 +381,10 @@
       if (busy) throw typed('FRAMES_BUSY', busy);
       const privacy = deps.privacy;
       if (!privacy) throw typed('C2_MASK_FAILED', 'no privacy mask provider: frames refused');
+      const rawMask = params.maskMode !== undefined ? params.maskMode : params.mask;
+      const maskMode = rawMask === false || rawMask === 'off' ? 'off'
+        : (rawMask === 'secrets' ? 'secrets' : 'strict');
+      const maskRequired = maskMode !== 'off';
       const opts = {
         maxWidth: clampNum(params.maxWidth, LIMITS.framesMaxWidth, LIMITS.framesDefaultWidth),
         maxHeight: params.maxHeight == null ? null : clampNum(params.maxHeight, LIMITS.framesMaxWidth, null),
@@ -388,25 +392,31 @@
         everyNthFrame: clampNum(params.everyNthFrame, [1, 10], 1),
         maxMs: clampNum(params.maxMs, LIMITS.framesMaxMs, LIMITS.framesDefaultMs),
         maxFrames: clampNum(params.maxFrames, LIMITS.framesMaxFrames, LIMITS.framesDefaultFrames),
+        maskMode,
       };
       const fw = { id: 'fw-' + now().toString(36) + '-' + Math.random().toString(16).slice(2, 8), opts, frames: [], bytes: 0, pairs: [], marks: [],
-        counts: { received: 0, preGuard: 0, capped: 0 }, startedAt: now(), guardFrom: null, capturing: false, stoppedAt: null, endReason: null, loop: null, wake: null, timer: null, purge: null, ownsMask: false };
+        counts: { received: 0, preGuard: 0, capped: 0 }, startedAt: now(), guardFrom: null, capturing: false, stoppedAt: null, endReason: null, loop: null, wake: null, timer: null, purge: null, ownsMask: false, maskMode, maskRequired };
       state.frames = fw;
       try {
-        const installed = await privacy.install();
-        if (!installed || installed.privacyMasked !== true) throw typed('C2_MASK_FAILED', 'mask not attested (' + ((installed && installed.maskError) || 'unknown') + '); frames refused');
-        fw.ownsMask = true;
-        // The first frame Dragon may keep comes after a shutter whose own bytes show the mask.
-        const hold = await privacy.attest({ hold: true });
-        if (!hold || !hold.privacyMasked) throw typed('C2_MASK_FAILED', 'mask hold failed (' + ((hold && hold.maskError) || 'unknown') + '); frames refused');
-        const shot = await send('Page.captureScreenshot', { format: 'jpeg', quality: opts.quality, captureBeyondViewport: false });
-        const after = await privacy.attest({ verifyOnly: true, expect: hold });
-        if (!after || !after.privacyMasked) throw typed('C2_MASK_FAILED', 'mask changed during the proof shutter; frames refused');
-        const rendered = await privacy.renderCheck(shot && shot.data, 'image/jpeg', after.renderGeometry, opts.quality);
-        if (!rendered || !rendered.ok) throw typed('C2_MASK_FAILED', 'mask did not render in the proof shutter (' + ((rendered && rendered.reason) || 'unknown') + '); frames refused');
-        fw.guardFrom = now();
-        fw.capturing = true;
-        fw.loop = pairLoop(fw);
+        if (maskRequired) {
+          const installed = await privacy.install({ maskMode });
+          if (!installed || installed.privacyMasked !== true) throw typed('C2_MASK_FAILED', 'mask not attested (' + ((installed && installed.maskError) || 'unknown') + '); frames refused');
+          fw.ownsMask = true;
+          // The first frame Dragon may keep comes after a shutter whose own bytes show the mask.
+          const hold = await privacy.attest({ hold: true, maskMode });
+          if (!hold || !hold.privacyMasked) throw typed('C2_MASK_FAILED', 'mask hold failed (' + ((hold && hold.maskError) || 'unknown') + '); frames refused');
+          const shot = await send('Page.captureScreenshot', { format: 'jpeg', quality: opts.quality, captureBeyondViewport: false });
+          const after = await privacy.attest({ verifyOnly: true, expect: hold });
+          if (!after || !after.privacyMasked) throw typed('C2_MASK_FAILED', 'mask changed during the proof shutter; frames refused');
+          const rendered = await privacy.renderCheck(shot && shot.data, 'image/jpeg', after.renderGeometry, opts.quality);
+          if (!rendered || !rendered.ok) throw typed('C2_MASK_FAILED', 'mask did not render in the proof shutter (' + ((rendered && rendered.reason) || 'unknown') + '); frames refused');
+          fw.guardFrom = now();
+          fw.capturing = true;
+          fw.loop = pairLoop(fw);
+        } else {
+          fw.guardFrom = now();
+          fw.capturing = true;
+        }
         await send('Page.startScreencast', { format: 'jpeg', quality: opts.quality, maxWidth: opts.maxWidth, ...(opts.maxHeight ? { maxHeight: opts.maxHeight } : {}), everyNthFrame: opts.everyNthFrame });
         fw.timer = setT(() => { stopCapture(fw, 'max-ms'); }, opts.maxMs);
       } catch (error) {
@@ -491,14 +501,16 @@
       const kept = [];
       for (const pick of plan.selected) {
         const f = bySeq.get(pick.seq);
-        const pair = E.bracketPair(fw.pairs, f.t);
-        if (!pair) { counts.privacyUnverified++; continue; }
-        let rendered = null;
-        try { rendered = await deps.privacy.renderCheck(f.data, 'image/jpeg', pair.geo, fw.opts.quality); } catch (error) { rendered = { ok: false, reason: 'mask-render-unverified' }; }
-        if (!rendered || !rendered.ok) {
-          if (rendered && rendered.reason === 'mask-not-rendered' && !rendered.overlap) counts.maskFailures++;
-          else counts.privacyDropped++;
-          continue;
+        if (fw.maskRequired !== false) {
+          const pair = E.bracketPair(fw.pairs, f.t);
+          if (!pair) { counts.privacyUnverified++; continue; }
+          let rendered = null;
+          try { rendered = await deps.privacy.renderCheck(f.data, 'image/jpeg', pair.geo, fw.opts.quality); } catch (error) { rendered = { ok: false, reason: 'mask-render-unverified' }; }
+          if (!rendered || !rendered.ok) {
+            if (rendered && rendered.reason === 'mask-not-rendered' && !rendered.overlap) counts.maskFailures++;
+            else counts.privacyDropped++;
+            continue;
+          }
         }
         kept.push({ seq: f.seq, t: f.t, reason: pick.reason, data: f.data, hash: f.hash, ...f.meta });
       }
@@ -513,7 +525,7 @@
         ok: !failed, ...(failed ? { code: 'C2_MASK_FAILED', error: 'a kept frame did not show the privacy mask: the whole window is refused' } : {}),
         windowId: fw.id, startedAt: fw.startedAt, guardFrom: fw.guardFrom, stoppedAt: fw.stoppedAt, endReason: fw.endReason, params: fw.opts,
         marks: fw.marks.slice(), clock: { unit: 'ms', base: 'unix-epoch' }, counts,
-        privacy: { masked: true, pairs: fw.pairs.length, pairsFailed: fw.pairs.filter((p) => !p.ok).length, maskFailures: counts.maskFailures, cleanup },
+        privacy: { masked: fw.maskRequired !== false, maskMode: fw.maskMode || 'strict', pairs: fw.pairs.length, pairsFailed: fw.pairs.filter((p) => !p.ok).length, maskFailures: counts.maskFailures, cleanup },
         index: fw.frames.slice(0, LIMITS.framesIndexMax).map((f) => ({ seq: f.seq, t: Math.round(f.t * 10) / 10, len: f.len, hash: String(f.hash).slice(0, 16), dup: dupSeq.has(f.seq), kept: keptSeq.has(f.seq) })),
         frames: failed ? [] : kept,
       };

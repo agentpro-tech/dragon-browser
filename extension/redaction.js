@@ -12,7 +12,7 @@
   // name, id, autocomplete. Page prose is never scanned, so nothing here can turn a
   // paragraph into a false positive. Callers that run inside an injected page function
   // cannot see this scope, so they rebuild the same policy from these two sources.
-  const SECRET_FIELD_SOURCE = String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass\b|\bsecret\b|\bpin\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|\btoken\b`;
+  const SECRET_FIELD_SOURCE = String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass(?!-(?:through|thru))\b|\bsecret\b|(?<![\w-])pin(?![\w-])|[-_\s]pin(?![\w-])|\bpin[-_]?(?:code|number|num)\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|(?<!design[-_\s])(?<!css[-_\s])(?<!theme[-_\s])(?<!color[-_\s])(?<!spacing[-_\s])\btoken\b`;
   const PII_CONTROL_TYPES = Object.freeze(['email', 'tel']);
   // `\b` is the wrong boundary here: field names separate with `_`, which is a word
   // character, so `\bemail\b` misses `contact_email`. These lookarounds treat any

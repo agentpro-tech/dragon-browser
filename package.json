@@ -1,6 +1,6 @@
 {
   "name": "dragon-browser",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": false,
   "type": "commonjs",
   "description": "Local-first MCP browser control for your real Chrome — zero npm deps, Network X-Ray, 1-tap Human Handoff, and APFS CoW forks.",

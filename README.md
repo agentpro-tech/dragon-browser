@@ -1,4 +1,4 @@
-# Dragon Browser v2.1.0
+# Dragon Browser v2.2.0
 
 **Control your real Chrome. Not a headless clone.**
 
@@ -13,7 +13,7 @@ One local-first MCP server and loopback bridge for **Claude Code**, **OpenAI Cod
 
 ## Why Dragon Browser
 
-| Capability | Dragon Browser 2.1 | Headless / Playwright MCP |
+| Capability | Dragon Browser 2.2.0 | Headless / Playwright MCP |
 |---|---|---|
 | Reuses real logged-in Chrome sessions | **Native** (background agent window, 0 focus theft) | Fresh blank profile |
 | Network X-Ray authenticated replay | **4 ms** vs 298 ms DOM clicks (**74.5x faster**) | DOM / screenshot loop |
@@ -44,7 +44,7 @@ Verify readiness anytime:
 
 ```bash
 npx -y dragon-browser status
-# → {"ready": true, "bridgeVersion": "2.1.0", "versionMatch": true}
+# → {"ready": true, "bridgeVersion": "2.2.0", "versionMatch": true}
 ```
 
 ### 3. Connect Your MCP Client

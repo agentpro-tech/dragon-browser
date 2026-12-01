@@ -1,7 +1,7 @@
 {
   "id": "dragon-browser",
   "name": "Dragon Browser",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "entry": "server.js",
   "port": 9233,
   "minShellVersion": "0.1.0",

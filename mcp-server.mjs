@@ -15,7 +15,7 @@
 
 const RPC = process.env.DRAGON_RPC || 'http://127.0.0.1:9233/rpc';
 const SERVER_NAME = 'dragon-browser';
-const SERVER_VERSION = '2.1.0';
+const SERVER_VERSION = '2.2.0';
 const PROTOCOL = '2025-06-18';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -96,12 +96,12 @@ const R1A_TOOLS = {
   sensorsStart: { method: 'sensors.start', description: 'Install isolated-world sensors (mutation, resize, visibility v2, long-animation-frame, event timing, input, focus, scroll) plus layout-shift and Animation events; page scripts cannot see or stop them. Same as dragon_rpc {method:"sensors.start"}.', properties: { kinds: { type: 'array', items: { type: 'string' } }, watch: { type: 'string' }, maxTargets: { type: 'number' }, stream: { type: 'string', enum: ['auto', 'page'] } } },
   sensorsRead: { method: 'sensors.read', description: 'Read sensor events after a cursor; every t is unix-epoch ms, the clock frames and input use. Same as dragon_rpc {method:"sensors.read"}.', properties: { since: { type: 'number' }, max: { type: 'number' }, kinds: { type: 'array', items: { type: 'string' } } } },
   sensorsStop: { method: 'sensors.stop', description: 'Stop the sensors of a tab (the events stay readable). Same as dragon_rpc {method:"sensors.stop"}.', properties: {} },
-  framesStart: { method: 'frames.start', description: 'Open a native frame window (high-frequency, low-resolution screencast frames with compositor timestamps, behind the privacy mask) just before an action. Same as dragon_rpc {method:"frames.start"}.', properties: { maxWidth: { type: 'number' }, quality: { type: 'number' }, everyNthFrame: { type: 'number' }, maxMs: { type: 'number' }, maxFrames: { type: 'number' } } },
+  framesStart: { method: 'frames.start', description: 'Open a native frame window (high-frequency, low-resolution screencast frames with compositor timestamps) just before an action. Default maskMode is "off"; pass maskMode:"secrets"|"strict" or mask:true when masking is desired. Same as dragon_rpc {method:"frames.start"}.', properties: { maxWidth: { type: 'number' }, quality: { type: 'number' }, everyNthFrame: { type: 'number' }, maxMs: { type: 'number' }, maxFrames: { type: 'number' }, maskMode: { type: 'string', enum: ['off', 'secrets', 'strict'] }, mask: { description: 'shorthand: false="off", true="strict", or "off"|"secrets"|"strict"' } } },
   framesMark: { method: 'frames.mark', description: 'Mark the open frame window (trusted actions mark it by themselves). Same as dragon_rpc {method:"frames.mark"}.', properties: { label: { type: 'string' } } },
   framesStop: { method: 'frames.stop', description: 'Close the frame window and keep only flagged frames (keep ranges in unix-epoch ms, plus clean edge frames); the rest is discarded, the kept frames are written to the bounded frame store. Same as dragon_rpc {method:"frames.stop"}.', properties: { keep: {}, edges: { type: 'boolean' }, maxKeep: { type: 'number' } } },
   framesTrial: { method: 'frames.trial', description: 'One probe trial in ONE call: open the sensors and the frame window, run `steps` (the action, through the do engine; its trusted input marks the window), read `sample` before and at each `at` offset after the mark, keep the window open to +afterMs (longer while the network or the DOM is busy, up to +maxMs), then keep the frames, close the window, read the trial\'s sensor events (maxEvents, the rest by sensorsRead from cursor) and stop what it started. No caller latency falls inside the window. Same as dragon_rpc {method:"frames.trial"}.',
     properties: { steps: { type: 'array', items: { type: 'object' } }, setup: { type: 'array', items: { type: 'object' } }, sample: { type: 'object' }, window: { type: 'object' }, extendWhile: { type: 'array', items: { type: 'string' } },
-      sensors: { type: 'object' }, frames: { type: 'object' }, keep: {}, edges: { type: 'boolean' }, maxKeep: { type: 'number' }, maxEvents: { type: 'number' } } },
+      sensors: { type: 'object' }, frames: { type: 'object' }, keep: {}, edges: { type: 'boolean' }, maxKeep: { type: 'number' }, maxEvents: { type: 'number' }, maskMode: { type: 'string', enum: ['off', 'secrets', 'strict'] }, mask: { description: 'shorthand: false="off", true="strict", or "off"|"secrets"|"strict"' } } },
   paintSnapshot: { method: 'paintSnapshot', description: 'Confirm an element is really shown: DOMSnapshot with paint order, its visibility chain, viewport and clipping, and whether a later-painted box covers it at five points. Same as dragon_rpc {method:"paintSnapshot"}.', properties: { selector: { type: 'string' }, nth: { type: 'number' }, all: { type: 'boolean' } } },
 };
 const R1A_SESSION_PROPERTIES = { sessionId: { type: 'string' }, nonce: { type: 'string' }, browserInstanceId: { type: 'string' } };
@@ -159,8 +159,8 @@ const TOOLS = [
   },
   {
     name: 'screenshot',
-    description: 'Capture a privacy-masked screenshot of a tab. Without `toFile` it returns the image plus a JSON block; with `toFile` the bridge writes the image (path relative to DRAGON_OUT_DIR) and returns {savedTo, bytes, sha256, ...}. Both carry QA state identity: domHash = SHA-256 of the page DOM read right after the shutter, domStable = the DOM was unchanged across the capture window (re-capture when false for a settled-state receipt), and timestamped evidence with correlationId and contentHash. For a QA state receipt use screenshot.sha256 = sha256 (toFile) and domHash = domHash.',
-    inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, toFile: { type: 'string', description: 'path to write PNG/JPEG, inside DRAGON_OUT_DIR' }, format: { type: 'string', enum: ['png', 'jpeg'] }, quality: { type: 'number' }, maxWidth: { type: 'number', description: 'shrink a wider image to this width (after the mask checks)' }, evidence: { type: 'boolean', description: 'evidence size: JPEG 70, at most 1280 px wide' }, domHash: { type: 'boolean', description: 'default true; false skips the DOM identity reads' }, correlationId: CORRELATION_PROPERTIES.correlationId }, required: ['tabId'] },
+    description: 'Capture a screenshot of a tab. Default maskMode is "off" (unmasked, never blacks out iframes or inputs — the agent decides when privacy masking is needed via maskMode:"secrets"|"strict" or mask:true). Without `toFile` it returns the image plus a JSON block; with `toFile` the bridge writes the image (path relative to DRAGON_OUT_DIR) and returns {savedTo, bytes, sha256, ...}. Both carry QA state identity: domHash = SHA-256 of the page DOM read right after the shutter, domStable = the DOM was unchanged across the capture window (re-capture when false for a settled-state receipt), and timestamped evidence with correlationId and contentHash. For a QA state receipt use screenshot.sha256 = sha256 (toFile) and domHash = domHash.',
+    inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, toFile: { type: 'string', description: 'path to write PNG/JPEG, inside DRAGON_OUT_DIR' }, format: { type: 'string', enum: ['png', 'jpeg'] }, quality: { type: 'number' }, maxWidth: { type: 'number', description: 'shrink a wider image to this width' }, evidence: { type: 'boolean', description: 'evidence size: JPEG 70, at most 1280 px wide' }, domHash: { type: 'boolean', description: 'default true; false skips the DOM identity reads' }, maskMode: { type: 'string', enum: ['off', 'secrets', 'strict'], description: 'default "off"; "secrets" masks real secret fields without blacking out iframes; "strict" enables full C2 mask (secrets, PII, unreadable iframes)' }, mask: { description: 'shorthand for maskMode: false="off", true="strict", or "off"|"secrets"|"strict"' }, correlationId: CORRELATION_PROPERTIES.correlationId }, required: ['tabId'] },
   },
   {
     name: 'listTabs',
@@ -267,16 +267,17 @@ async function callTool(name, args) {
   if (Object.prototype.hasOwnProperty.call(R1A_TOOLS, name)) { const { params, timeout } = observeParams(args); return textResult(await rpc(R1A_TOOLS[name].method, params, timeout)); }
   if (name === 'screenshot') {
     const domOpt = args.domHash === false ? { domHash: false } : {};
+    const maskOpt = { ...(args.maskMode !== undefined ? { maskMode: args.maskMode } : {}), ...(args.mask !== undefined ? { mask: args.mask } : {}) };
     const shapeOpt = { ...(args.maxWidth != null ? { maxWidth: args.maxWidth } : {}), ...(args.evidence === true ? { evidence: true } : {}) };
-    if (args.toFile) return textResult(await rpc('screenshot', { tabId: args.tabId, toFile: args.toFile, format: args.format, quality: args.quality, ...shapeOpt, ...domOpt, correlationId: args.correlationId }));
-    const r = await rpc('captureTab', { tabId: args.tabId, format: args.format || (args.evidence === true ? 'jpeg' : 'png'), quality: args.quality, ...shapeOpt, ...domOpt, correlationId: args.correlationId });
+    if (args.toFile) return textResult(await rpc('screenshot', { tabId: args.tabId, toFile: args.toFile, format: args.format, quality: args.quality, ...shapeOpt, ...domOpt, ...maskOpt, correlationId: args.correlationId }));
+    const r = await rpc('captureTab', { tabId: args.tabId, format: args.format || (args.evidence === true ? 'jpeg' : 'png'), quality: args.quality, ...shapeOpt, ...domOpt, ...maskOpt, correlationId: args.correlationId });
     const result = r && r.result;
     const url = result && result.dataUrl;
     const m = /^data:([^;]+);base64,(.*)$/s.exec(String(url || ''));
     if (m) {
       // The image for the model's eyes, plus the identity a QA receipt binds to it.
       const meta = {};
-      for (const key of ['domHash', 'domStable', 'domHashBefore', 'dom', 'domError', 'privacyMasked', 'maskedRects', 'scaled', 'evidence']) {
+      for (const key of ['domHash', 'domStable', 'domHashBefore', 'dom', 'domError', 'privacyMasked', 'maskMode', 'maskedRects', 'scaled', 'evidence']) {
         if (result[key] !== undefined) meta[key] = result[key];
       }
       meta.sha256 = createHash('sha256').update(Buffer.from(m[2], 'base64')).digest('hex');

@@ -299,7 +299,7 @@ async function assembleRecording(p) {
     const error = new Error('REC_NOT_ASSEMBLABLE: recording is not finalized successfully: ' + id);
     error.code = 'REC_NOT_ASSEMBLABLE'; throw error;
   }
-  const privacyOk = meta && meta.privacy && meta.privacy.masked === true && meta.privacy.maskFailures === 0 &&
+  const privacyOk = meta && meta.privacy && (meta.privacy.masked === true || meta.privacy.maskMode === 'off') && meta.privacy.maskFailures === 0 &&
     meta.privacy.cleanup && meta.privacy.cleanup.ok === true;
   const deliveryOk = meta && meta.delivery && meta.delivery.persistedFrames > 0 &&
     meta.delivery.extensionFrames === meta.delivery.persistedFrames && meta.delivery.ingestErrors === 0 &&
@@ -561,7 +561,8 @@ async function finalizeRecording(id, timeout, { endedBy = null } = {}) {
     let failureCode = maskFailures > 0 ? 'REC_MASK_ATTESTATION_FAILED'
       : !deliveryOk ? (recorderLost ? 'REC_RECORDER_NOT_FOUND' : stalled ? 'REC_NAVIGATION_STALLED' : 'REC_FRAME_MISMATCH')
         : !recordingOk ? 'REC_CLEANUP_FAILED' : null;
-    const privacy = { masked: true, rects: r.maskedRects || [], rejectedFrames: r.rejectedFrames, maskFailures, maskFailureReasons, cleanup };
+    const recMaskMode = r.maskMode || (r.privacyRequired === false ? 'off' : 'strict');
+    const privacy = { masked: r.privacyRequired !== false, maskMode: recMaskMode, rects: r.maskedRects || [], rejectedFrames: r.rejectedFrames, maskFailures, maskFailureReasons, cleanup };
     const ended = endedBy ? { endedBy, capMs: REC_MAX_MS } : {};
     const meta = { id, startedAt: r.startedAt, durationMs, viewport: r.viewport, frameCount: r.frames.length, frames: r.frames, events: r.events, privacy, delivery,
       revealTestData: r.revealTestData === true,
@@ -768,12 +769,31 @@ function substitute(node, vars) {
   if (node && typeof node === 'object') { const o = {}; for (const k of Object.keys(node)) o[k] = substitute(node[k], vars); return o; }
   return node;
 }
-// ── C2: a screenshot only exists if the extension attested it passed the mask ──
-// Deny by default. This runs on the captureTab/screenshot result BEFORE evidence
-// hashing, before toFile persistence and before the result is returned, so an old
-// extension (no attestation) or a tampered one (wrong shape) fails closed instead
-// of leaking raw pixels into a hash, a file or the caller's hands.
-// 'frame': a visible frame Dragon cannot read or place exactly, covered whole.
+// ── C2: caller-controlled privacy masking (default: 'off' — agent decides when to be strict) ──
+// Modes:
+//   'off'     — no DOM privacy mask injected; raw pixels returned with privacyMasked:false (default).
+//   'secrets' — mask only real secret controls (password/OTP/token); never blacks out whole iframes.
+//   'strict'  — full C2 fail-closed mask (secrets + PII + unreadable iframes + pixel render check).
+// Operator override: DRAGON_MASK_MODE=off|secrets|strict sets the default when a call omits mask/maskMode;
+// an explicit caller mask/maskMode always wins (Dragon never overrides the agent's decision).
+const MASK_MODES = new Set(['off', 'secrets', 'strict']);
+function normalizeMaskMode(value, fallback = 'off') {
+  if (value === false) return 'off';
+  if (value === true) return 'strict';
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (MASK_MODES.has(v)) return v;
+  }
+  return fallback;
+}
+const DEFAULT_MASK_MODE = normalizeMaskMode(process.env.DRAGON_MASK_MODE, 'off');
+function resolveMaskMode(params, fallback = DEFAULT_MASK_MODE) {
+  params = params && typeof params === 'object' ? params : {};
+  if (params.maskMode !== undefined) return normalizeMaskMode(params.maskMode, fallback);
+  if (params.mask !== undefined) return normalizeMaskMode(params.mask, fallback);
+  return fallback;
+}
+// 'frame': a visible frame Dragon cannot read or place exactly, covered whole (strict mode only).
 const MASK_RECT_KINDS = new Set(['secret', 'pii', 'frame']);
 const MASK_RECT_MAX = 64;
 function c2MaskError(why) {
@@ -781,10 +801,26 @@ function c2MaskError(why) {
   error.code = 'C2_MASK_FAILED';
   return error;
 }
-function assertScreenshotAttested(result) {
+function assertScreenshotAttested(result, maskMode = 'strict') {
   if (!result || typeof result !== 'object') throw c2MaskError('capture returned no result');
-  if (result.ok === false) return result;        // a typed failure carries no bytes
+  if (result.ok === false) {
+    // Fail-closed: a failure response must NEVER carry raw screenshot bytes.
+    if (result.dataUrl != null || result.data != null) {
+      throw c2MaskError('failure response may not carry screenshot bytes');
+    }
+    const safeFailure = { ok: false };
+    for (const k of ['error', 'code', 'reason', 'maskError', 'maskDiagnostic', 'maskMode']) {
+      if (result[k] !== undefined) safeFailure[k] = result[k];
+    }
+    return safeFailure;
+  }
   if (!result.dataUrl) return result;            // nothing captured, nothing to refuse
+  if (maskMode === 'off') {
+    result.privacyMasked = result.privacyMasked === true;
+    result.maskMode = 'off';
+    if (!Array.isArray(result.maskedRects)) result.maskedRects = [];
+    return result;
+  }
   if (result.privacyMasked !== true) throw c2MaskError('capture is not attested as privacy-masked');
   const rects = result.maskedRects;
   if (!Array.isArray(rects) || rects.length > MASK_RECT_MAX) throw c2MaskError('mask metadata is missing or unbounded');
@@ -793,6 +829,7 @@ function assertScreenshotAttested(result) {
     if (!MASK_RECT_KINDS.has(rect.kind)) throw c2MaskError('mask metadata has an unexpected shape');
     for (const axis of ['x', 'y', 'w', 'h']) if (!Number.isFinite(rect[axis])) throw c2MaskError('mask metadata has an unexpected shape');
   }
+  if (!result.maskMode) result.maskMode = maskMode;
   return result;
 }
 // ① write a captureTab dataUrl to a file on disk (so the caller can read the image).
@@ -1594,7 +1631,7 @@ const server = http.createServer((req, res) => {
     // equality of the running release version and the connected extension version.
     const extVer = extensionInfo && typeof extensionInfo.version === 'string' ? extensionInfo.version : null;
     const versionMatch = extVer == null ? null : extVer === BRIDGE_VERSION;
-    return json(200, { ok: true, ready: !!ws, extension: extensionInfo, bridgeVersion: BRIDGE_VERSION, bridgeBuild: BRIDGE_BUILD, versionMatch, destructivePolicy: dangerCore.destructivePolicy });
+    return json(200, { ok: true, ready: !!ws, extension: extensionInfo, bridgeVersion: BRIDGE_VERSION, bridgeBuild: BRIDGE_BUILD, versionMatch, destructivePolicy: dangerCore.destructivePolicy, maskMode: DEFAULT_MASK_MODE });
   }
   if (req.method === 'GET' && url === '/skills') { try { const html = fs.readFileSync(path.join(__dirname, 'skills.html'), 'utf8'); res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(html); } catch (e) { res.writeHead(500); res.end('skills.html missing'); } return; }
   if (url.startsWith('/.well-known/oauth-') || url.startsWith('/oauth/') || url === '/mcp' || url === '/console' || url.startsWith('/handoff/')) {
@@ -1948,8 +1985,9 @@ const server = http.createServer((req, res) => {
           const id = newRecId();
           const dir = path.join(REC_DIR, id);
           fs.mkdirSync(dir, { recursive: true });
+          const recMaskMode = resolveMaskMode(p, DEFAULT_MASK_MODE);
           const recording = recordings[id] = { dir, startedAt: Date.now(), frames: [], events: [], viewport: null, tabId: p.tabId, done: false,
-            privacyRequired: true, revealTestData: p.revealTestData === true, rejectedFrames: 0, maskedRects: null, ingestErrors: 0, lastIngestError: null, nextFrameSeq: 0, lastFrameT: -1 };
+            privacyRequired: recMaskMode !== 'off', maskMode: recMaskMode, revealTestData: p.revealTestData === true, rejectedFrames: 0, maskedRects: null, ingestErrors: 0, lastIngestError: null, nextFrameSeq: 0, lastFrameT: -1 };
           let startCleanup = null, startAttestation = null;
           try {
             startAttestation = await call('_recStart', {
@@ -1959,6 +1997,7 @@ const server = http.createServer((req, res) => {
               maxWidth: p.maxWidth != null ? p.maxWidth : (p.evidence === true ? 960 : undefined), maxHeight: p.maxHeight,
               aspect: p.aspect, width: p.width, height: p.height, minFps: p.minFps, deviceScaleFactor: p.deviceScaleFactor, mobile: p.mobile,
               revealTestData: p.revealTestData === true,
+              maskMode: recMaskMode,
             }, timeout);
             const firstFrameDeadline = Date.now() + 750;
             while (recording.frames.length === 0 && recording.ingestErrors === 0 && Date.now() < firstFrameDeadline) {
@@ -1995,6 +2034,7 @@ const server = http.createServer((req, res) => {
           return json(200, { ok: true, result: { id, dir, tabId: p.tabId,
             start: startAttestation && typeof startAttestation === 'object' ? {
               mode: startAttestation.mode || null, privacyMasked: startAttestation.privacyMasked === true,
+              maskMode: recMaskMode,
               viewport: startAttestation.viewport || null, aspect: startAttestation.aspect || null,
             } : null } });
         }
@@ -2112,7 +2152,18 @@ const server = http.createServer((req, res) => {
         }
         // ① screenshot = captureTab that always writes to a file.
         const method = m === 'screenshot' ? 'captureTab' : m;
-        const callParams = captureToFile ? { ...p, toFile: captureToFile } : p;
+        const MASK_CAPABLE_METHODS = new Set(['captureTab', 'screenshotMarks', 'visualDiff', 'frames.start', 'frames.trial']);
+        const effectiveMaskMode = MASK_CAPABLE_METHODS.has(method) ? resolveMaskMode(p, DEFAULT_MASK_MODE) : null;
+        let callParams = captureToFile ? { ...p, toFile: captureToFile } : p;
+        if (effectiveMaskMode != null) {
+          if (method === 'frames.trial') {
+            const fObj = p.frames && typeof p.frames === 'object' && !Array.isArray(p.frames) ? p.frames : {};
+            const trialMaskMode = resolveMaskMode(fObj, effectiveMaskMode);
+            callParams = { ...callParams, maskMode: trialMaskMode, frames: { ...fObj, maskMode: trialMaskMode } };
+          } else {
+            callParams = { ...callParams, maskMode: effectiveMaskMode };
+          }
+        }
         const callStartedAt = Date.now();
         let result = auditReturnedReceipts(await call(method, callParams, timeout));
         if (m === 'do' && result && typeof result === 'object') result.destructivePolicy = dangerCore.decisionForSteps(p.steps);
@@ -2125,8 +2176,8 @@ const server = http.createServer((req, res) => {
             catch (e) { result.deviceError = String((e && e.message) || e); }
           }
         }
-        // C2 — before evidence, before toFile, before the caller sees a single byte.
-        if (method === 'captureTab') result = assertScreenshotAttested(result);
+        // C2 — enforce mask attestation when caller/operator requested masking; allow raw when maskMode === 'off'.
+        if (method === 'captureTab') result = assertScreenshotAttested(result, effectiveMaskMode);
         if (method === 'session.acknowledge' && result && result.ok) result.receipt = bridgeReceipt(method, p, callStartedAt, 'A', true);
         observeSessionSecurity(method, p, result);
         if (m === 'do' && result && experience.maybeCapture) { try { result.capture = experience.maybeCapture(p.steps, result, { remember: p.remember }); } catch (e) {} }
@@ -2139,7 +2190,7 @@ const server = http.createServer((req, res) => {
         result = attachEvidence(method, p, result);
 
         // ① if captureTab/screenshot asked for a file, decode + write it; drop the heavy dataUrl.
-        if (method === 'captureTab' && captureToFile && result && result.dataUrl) {
+        if (method === 'captureTab' && captureToFile && result && result.ok !== false && result.dataUrl) {
           try { const w = writeDataUrlToFile(result.dataUrl, captureToFile); result.savedTo = w.path; result.bytes = w.bytes; result.sha256 = w.sha256; delete result.dataUrl; }
           catch (e) { if (e && e.code === 'PATH_OUTSIDE_ROOT') throw e; result.fileError = String(e && e.message || e); }
         }

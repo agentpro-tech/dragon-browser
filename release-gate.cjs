@@ -218,7 +218,7 @@ function evaluateC5ReleaseGate(evidence) {
   const inputGate = e.inputGate || {};
 
   // Version + honest lane.
-  need(e.version === '2.1.0', 'version is not 2.1.0');
+  need(e.version === '2.2.0', 'version is not 2.2.0');
   need(e.lane === 'signed-local-rc', 'lane is not signed-local-rc');
   need(e.lane !== 'signed-store', 'signed-store lane is not permitted');
 

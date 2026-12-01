@@ -59,7 +59,7 @@ function redactFieldResult(result, meta, target) {
   return safe;
 }
 function redactCapturedUrl(raw, sensitive) {
-  sensitive = sensitive || new RegExp(String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass\b|\bsecret\b|\bpin\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|\btoken\b`, "i");
+  sensitive = sensitive || new RegExp(String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass(?!-(?:through|thru))\b|\bsecret\b|(?<![\w-])pin(?![\w-])|[-_\s]pin(?![\w-])|\bpin[-_]?(?:code|number|num)\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|(?<!design[-_\s])(?<!css[-_\s])(?<!theme[-_\s])(?<!color[-_\s])(?<!spacing[-_\s])\btoken\b`, "i");
   let value = String(raw || "");
   const decode = (part) => { try { return decodeURIComponent(String(part).replace(/\+/g, " ")); } catch (_) { return String(part); } };
   const authority = value.match(/^((?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/)([^/?#]*)([\s\S]*)$/);
@@ -342,7 +342,9 @@ const _mobileTouch = {}; // tabId -> the _dbg session object that applied mobile
 // 1.9 M1: the full mobile profile last applied to a tab (device, identity, orientation, safe area),
 // so rotate can re-apply it turned and results can say which device and engine produced them.
 const _mobileProfile = {}; // tabId -> profile params
-const _safeAreaApplied = {}; // tabId -> true while a safe-area override is on
+const _activeViewport = {}; // tabId -> { w, h, dpr, mobile, orientation } (desktop + mobile)
+const _safeAreaApplied = {}; // tabId -> { mechanism: 'cdp'|'css-vars' } while a safe-area override is on
+const _coarsePointerApplied = {}; // tabId -> true while coarse pointer/hover-none + touch-for-mouse emulation is on
 function _viewportOwner(tabId, sessionId) { return sessionId || sessionOfTab[tabId] || DEFAULT_SESSION; }
 function trackViewportOverride(sessionId, tabId) {
   if (tabId == null) return;
@@ -353,6 +355,7 @@ function untrackViewportOverride(tabId) {
   for (const sid in _viewportOverrides) _viewportOverrides[sid].delete(tabId);
   delete _mobileTouch[tabId];
   delete _mobileProfile[tabId];
+  delete _activeViewport[tabId];
 }
 function mobileChromeIdentity(opts) {
   opts = opts || {};
@@ -412,20 +415,135 @@ async function _applySafeArea(tabId, insets) {
   const want = { top: v("top"), right: v("right"), bottom: v("bottom"), left: v("left") };
   try {
     await _cmd(tabId, "Emulation.setSafeAreaInsetsOverride", { insets: want });
-    _safeAreaApplied[tabId] = true;
-    return { applied: true, ...want };
+    _safeAreaApplied[tabId] = { mechanism: "cdp" };
+    return { applied: true, mechanism: "cdp", ...want };
   } catch (error) {
+    // v2.2 fallback: inject CSS custom property envelope when CDP setSafeAreaInsetsOverride is unavailable,
+    // reporting honestly that real env(safe-area-inset-*) was NOT applied (applied:false, fallback:'css-vars').
+    try {
+      if (typeof chrome !== "undefined" && chrome.scripting && typeof chrome.scripting.executeScript === "function") {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          func: (w) => {
+            const root = document.documentElement;
+            if (!root) return;
+            root.style.setProperty("--dragon-safe-area-top", w.top + "px");
+            root.style.setProperty("--dragon-safe-area-right", w.right + "px");
+            root.style.setProperty("--dragon-safe-area-bottom", w.bottom + "px");
+            root.style.setProperty("--dragon-safe-area-left", w.left + "px");
+            root.dataset.dragonSafeArea = "1";
+          },
+          args: [want],
+        });
+        _safeAreaApplied[tabId] = { mechanism: "css-vars" };
+        return {
+          applied: false,
+          unsupported: true,
+          fallback: "css-vars",
+          reason: String((error && error.message) || error).slice(0, 200),
+          ...want,
+        };
+      }
+    } catch (_) {}
     return { applied: false, unsupported: true, reason: String((error && error.message) || error).slice(0, 200), ...want };
   }
 }
 async function _clearSafeArea(tabId) {
   if (!_safeAreaApplied[tabId]) return;
+  const prev = _safeAreaApplied[tabId];
   delete _safeAreaApplied[tabId];
+  if (prev && (prev.mechanism === "css-vars" || prev.mechanism === "css-vars-fallback")) {
+    try {
+      if (typeof chrome !== "undefined" && chrome.scripting && typeof chrome.scripting.executeScript === "function") {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => {
+            const root = document.documentElement;
+            if (!root) return;
+            root.style.removeProperty("--dragon-safe-area-top");
+            root.style.removeProperty("--dragon-safe-area-right");
+            root.style.removeProperty("--dragon-safe-area-bottom");
+            root.style.removeProperty("--dragon-safe-area-left");
+            delete root.dataset.dragonSafeArea;
+          },
+        });
+      }
+    } catch (_) {}
+    return;
+  }
   try { await _cmd(tabId, "Emulation.setSafeAreaInsetsOverride", { insets: {} }); } catch (_) {}
+}
+// v2.2 true mobile touch fidelity: pointer:coarse + hover:none media features + touch events for mouse.
+// Merges with any active env.set media features so dark-mode / reduced-motion overrides are never clobbered.
+function _activeEnvMediaForTab(tabId) {
+  try {
+    const ctl = typeof _envCtl === "object" && _envCtl ? _envCtl[tabId] : null;
+    const state = ctl && typeof ctl.snapshot === "function" ? ctl.snapshot() : (ctl && ctl.state);
+    const media = state && state.media;
+    if (!media) return { media: "", features: [] };
+    const features = [];
+    const map = { colorScheme: "prefers-color-scheme", reducedMotion: "prefers-reduced-motion", contrast: "prefers-contrast", forcedColors: "forced-colors" };
+    for (const [k, name] of Object.entries(map)) {
+      if (media[k]) features.push({ name, value: media[k] });
+    }
+    return { media: media.type || "", features };
+  } catch (_) {
+    return { media: "", features: [] };
+  }
+}
+async function _applyCoarsePointer(tabId) {
+  const result = { applied: false, pointer: "coarse", hover: "none", touchEventsForMouse: false, verifiedMatchMedia: null };
+  try {
+    await _cmd(tabId, "Emulation.setEmitTouchEventsForMouse", { enabled: true, configuration: "mobile" });
+    result.touchEventsForMouse = true;
+  } catch (_) {}
+  try {
+    const base = _activeEnvMediaForTab(tabId);
+    const mergedFeatures = [
+      ...base.features.filter((f) => !["pointer", "hover", "any-pointer", "any-hover"].includes(f.name)),
+      { name: "pointer", value: "coarse" },
+      { name: "hover", value: "none" },
+      { name: "any-pointer", value: "coarse" },
+      { name: "any-hover", value: "none" },
+    ];
+    await _cmd(tabId, "Emulation.setEmulatedMedia", {
+      ...(base.media ? { media: base.media } : {}),
+      features: mergedFeatures,
+    });
+    result.applied = true;
+    _coarsePointerApplied[tabId] = true;
+    if (typeof chrome !== "undefined" && chrome.scripting && typeof chrome.scripting.executeScript === "function") {
+      try {
+        const chk = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: () => ({ coarse: window.matchMedia("(pointer: coarse)").matches, hoverNone: window.matchMedia("(hover: none)").matches }),
+        });
+        const v = chk && chk[0] && chk[0].result;
+        if (v && typeof v.coarse === "boolean") result.verifiedMatchMedia = v;
+      } catch (_) {}
+    }
+  } catch (error) {
+    result.reason = String((error && error.message) || error).slice(0, 200);
+    if (result.touchEventsForMouse) _coarsePointerApplied[tabId] = true;
+  }
+  return result;
+}
+async function _clearCoarsePointer(tabId) {
+  if (!_coarsePointerApplied[tabId]) return;
+  delete _coarsePointerApplied[tabId];
+  try { await _cmd(tabId, "Emulation.setEmitTouchEventsForMouse", { enabled: false }); } catch (_) {}
+  const base = _activeEnvMediaForTab(tabId);
+  try {
+    await _cmd(tabId, "Emulation.setEmulatedMedia", {
+      ...(base.media ? { media: base.media } : {}),
+      features: base.features,
+    });
+  } catch (_) {}
 }
 
 async function resetViewportEmulation(tabId) {
   await _clearSafeArea(tabId);
+  await _clearCoarsePointer(tabId);
   const failures = [];
   for (const [command, params] of [
     ["Emulation.setTouchEmulationEnabled", { enabled: false }],
@@ -459,8 +577,12 @@ async function applyViewportOverride(tabId, params, opts) {
   // Chrome version, a safari-ios profile without its userAgent) rolls everything back (B2 contract).
   let identity = null;
   await ensureDbg(tabId);
+  const hadActiveViewport = !!_activeViewport[tabId];
   try {
     await _clearSafeArea(tabId);
+    // Reset any prior device metrics override before re-applying so Chromium does not
+    // retain a stale DPR input-transform multiplier across recording navigations.
+    if (hadActiveViewport) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch (_) {} }
     await _cmd(tabId, "Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: dpr, mobile, ...(mobile ? { screenOrientation: _screenOrientation(orientation) } : {}) });
     if (mobile) await _cmd(tabId, "Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
     await _cmd(tabId, "Emulation.setTouchEmulationEnabled", mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
@@ -479,19 +601,42 @@ async function applyViewportOverride(tabId, params, opts) {
     throw error;
   }
   trackViewportOverride(_viewportOwner(tabId, opts.sessionId), tabId);
+  _activeViewport[tabId] = { w, h, dpr, mobile, orientation };
   if (mobile) _mobileTouch[tabId] = _dbg[tabId]; else delete _mobileTouch[tabId];
   const safeArea = mobile && params.safeArea && typeof params.safeArea === "object" ? await _applySafeArea(tabId, params.safeArea) : null;
+  const wantCoarse = mobile && params.coarsePointer !== false && (params.coarsePointer === true || params.pointer === "coarse" || params.touchFidelity === "full" || Boolean(params.device) || Boolean(params.safeArea));
+  const coarsePointer = wantCoarse ? await _applyCoarsePointer(tabId) : (await _clearCoarsePointer(tabId), null);
   const viewport = { w, h, width: w, height: h, dpr, deviceScaleFactor: dpr, mobile };
   if (!mobile) { delete _mobileProfile[tabId]; return { ok: true, viewport, applied: viewport }; }
   const profile = { w, h, dpr, orientation, identity: params.identity || null,
     safeAreaByOrientation: params.safeAreaByOrientation || null, safeArea: params.safeArea || null,
+    coarsePointer: wantCoarse,
     device: params.device || null, frame: params.frame && typeof params.frame === "object" ? params.frame : null,
     lane: params.lane || "emu", engine: params.engine || "blink-emulated",
     fidelity: params.deviceFidelity || "emulated" };
   _mobileProfile[tabId] = profile;
   const applied = { ...viewport, orientation, identity: identity.kind, userAgent: identity.override.userAgent, safeArea,
+    ...(coarsePointer ? { coarsePointer } : {}),
     device: profile.device, lane: profile.lane, engine: profile.engine, fidelity: profile.fidelity };
   return { ok: true, viewport, applied };
+}
+async function _reapplyActiveViewport(tabId, opts) {
+  opts = opts || {};
+  const rec = typeof _rec !== "undefined" ? _rec[tabId] : null;
+  if (rec && rec.viewportSetByRec) {
+    if (opts.clearFirst) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch (_) {} }
+    await _cmd(tabId, "Emulation.setDeviceMetricsOverride", { width: rec.tw, height: rec.th, deviceScaleFactor: rec.dsf, mobile: rec.mobile });
+    return true;
+  }
+  const v = _activeViewport[tabId];
+  if (!v) return false;
+  if (opts.clearFirst) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch (_) {} }
+  await _cmd(tabId, "Emulation.setDeviceMetricsOverride", {
+    width: v.w, height: v.h, deviceScaleFactor: v.dpr, mobile: v.mobile,
+    ...(v.mobile && v.orientation ? { screenOrientation: _screenOrientation(v.orientation) } : {}),
+  });
+  if (v.mobile) { try { await _cmd(tabId, "Emulation.setPageScaleFactor", { pageScaleFactor: 1 }); } catch (_) {} }
+  return true;
 }
 // 1.9 M1: turn the phone. Re-applies the tab's own mobile profile with width and height swapped,
 // the orientation named, and the safe area of that orientation.
@@ -505,7 +650,7 @@ async function rotateViewport(tabId, to, opts) {
   const [w, h] = target === "landscape" ? [long, short] : [short, long];
   const safeArea = prof.safeAreaByOrientation ? prof.safeAreaByOrientation[target] : (target === prof.orientation ? prof.safeArea : null);
   return applyViewportOverride(tabId, { w, h, dpr: prof.dpr, mobile: true, orientation: target, identity: prof.identity, safeArea,
-    safeAreaByOrientation: prof.safeAreaByOrientation, device: prof.device, frame: prof.frame, lane: prof.lane, engine: prof.engine, deviceFidelity: prof.fidelity }, opts);
+    safeAreaByOrientation: prof.safeAreaByOrientation, coarsePointer: prof.coarsePointer, device: prof.device, frame: prof.frame, lane: prof.lane, engine: prof.engine, deviceFidelity: prof.fidelity }, opts);
 }
 
 async function clearViewportOverride(tabId) {
@@ -563,22 +708,30 @@ function _b2TypedError(code, message) {
   err.code = code;
   return err;
 }
-async function captureScreenshotDataUrl(tabId) {
+async function captureScreenshotDataUrl(tabId, opts) {
   await ensureDbg(tabId);
+  const rawMask = opts && typeof opts === "object" ? (opts.maskMode !== undefined ? opts.maskMode : opts.mask) : undefined;
+  const maskMode = rawMask === false || rawMask === "off" ? "off" : (rawMask === "secrets" ? "secrets" : "strict");
+  if (maskMode === "off") {
+    const shotRes = await _cmd(tabId, "Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    if (!shotRes || typeof shotRes.data !== "string" || !shotRes.data) throw _b2TypedError("IMAGE_DECODE_FAILED", "screenshot capture returned no data");
+    return "data:image/png;base64," + shotRes.data;
+  }
   const lease = beginRecordingMaskUse(tabId);
+  const recHasMask = !!(lease.rec && lease.rec.maskRequired !== false);
   try {
-    const privacy = (lease.rec || (typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) ? await attestPrivacyMasks(tabId) : await installPrivacyMasks(tabId);
+    const privacy = (recHasMask || (typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) ? await attestPrivacyMasks(tabId) : await installPrivacyMasks(tabId, { maskMode });
     if (!privacy.privacyMasked) throw _b2TypedError('C2_MASK_FAILED', 'mask not attested; screenshot refused');
     let shotRes = null, after = null;
     for (let shutter = 1; ; shutter++) {
       const live = await attestPrivacyMasks(tabId, { hold: true });
       if (!live.privacyMasked) throw _b2TypedError('C2_MASK_FAILED', 'mask re-attestation failed (' + (live.maskError || 'unknown') + '); screenshot refused');
-      if (lease.rec && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation)) throw _b2TypedError('C2_MASK_FAILED', 'recording document changed; screenshot refused');
+      if (recHasMask && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation)) throw _b2TypedError('C2_MASK_FAILED', 'recording document changed; screenshot refused');
       shotRes = await _cmd(tabId, "Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       if (!shotRes || typeof shotRes.data !== "string" || !shotRes.data) throw _b2TypedError("IMAGE_DECODE_FAILED", "screenshot capture returned no data");
       after = await attestPrivacyMasks(tabId, { verifyOnly: true, expect: live });
       const documentChanged = !!(live.documentId && after.documentId !== live.documentId);
-      const recordingMoved = !!(lease.rec && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation));
+      const recordingMoved = !!(recHasMask && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation));
       if (after.privacyMasked && !documentChanged && !recordingMoved) break;
       // A control that moved under the shutter (intact mask, same document): another shutter may catch it at rest.
       if (after.maskError === 'mask-moved' && !documentChanged && !recordingMoved && shutter < CAPTURE_MASK_MOVED_SHUTTERS) { await _nap(CAPTURE_MASK_MOVED_NAP_MS); continue; }
@@ -590,14 +743,15 @@ async function captureScreenshotDataUrl(tabId) {
     return "data:image/png;base64," + shotRes.data;
   } finally {
     lease.release();
-    if (!lease.rec && !_rec[tabId] && !(typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) await removePrivacyMasks(tabId);
+    const activeRecMasked = !!(_rec[tabId] && _rec[tabId].maskRequired !== false);
+    if (!recHasMask && !activeRecMasked && !(typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) await removePrivacyMasks(tabId);
   }
 }
 async function resolveScreenshotInput(tabId, input, opts) {
   opts = opts || {};
   if (input == null) {
     if (!opts.captureIfMissing) throw _b2TypedError("BAD_REQUEST", "visualDiff requires a baseline image");
-    const shot = await captureScreenshotDataUrl(tabId);
+    const shot = await captureScreenshotDataUrl(tabId, opts);
     return { dataUrl: shot, ref: cacheScreenshot(shot) };
   }
   const str = String(input);
@@ -1347,10 +1501,7 @@ async function _attachDbg(tabId) {
   ]); } catch {}
   // 1.6.11: a re-attach drops page scripts added through CDP; permission emulation comes back.
   if (_permEmu[tabId]) { try { await _reapplyPermissionEmulation(tabId); } catch (_) {} }
-  const rec = _rec[tabId];
-  if (rec && rec.viewportSetByRec) {
-    await _cmd(tabId, "Emulation.setDeviceMetricsOverride", { width: rec.tw, height: rec.th, deviceScaleFactor: rec.dsf, mobile: rec.mobile });
-  }
+  await _reapplyActiveViewport(tabId, { clearFirst: true });
   // R1a: a new debugger session starts from Chrome's defaults; a case still running gets its
   // conditions and sensors back (raw commands: this attach is still in flight).
   if (typeof _envReattached === "function") await _envReattached(tabId);
@@ -3175,7 +3326,17 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 // missing/tampered mask in the current document must continue to fail closed.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   const rec = _rec[tabId];
-  if (!rec) return;
+  if (!rec) {
+    if (changeInfo.status === 'complete') {
+      if (_activeViewport[tabId] && _dbg[tabId] && _dbg[tabId].attached) {
+        _reapplyActiveViewport(tabId, { clearFirst: true }).catch(() => {});
+      }
+      if (typeof _envMaskOwned === 'function' && _envMaskOwned(tabId)) {
+        installPrivacyMasks(tabId).catch(() => {});
+      }
+    }
+    return;
+  }
   // The generation bump is recorded even while stop is draining an in-flight frame:
   // it is the browser's proof that the frame's attestation failed on a navigation.
   // It installs nothing; the mask restore below never runs for a stopping recorder.
@@ -3196,21 +3357,23 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       if (_rec[tabId] !== rec || rec.stopped || rec.navigationGeneration !== generation) return;
       try {
         await ensureDbg(tabId);
-        if (rec.viewportSetByRec) {
-          await _cmd(tabId, "Emulation.setDeviceMetricsOverride", { width: rec.tw, height: rec.th, deviceScaleFactor: rec.dsf, mobile: rec.mobile });
-        }
+        // Clear and re-apply any active viewport override (recording-owned or session-owned)
+        // so Chromium resets its CDP input DPR transform after cross-document navigation.
+        await _reapplyActiveViewport(tabId, { clearFirst: true });
       } catch (error) {
         if (!DragonCaptureRetry.isStaleDetachError(String((error && error.message) || error))) throw error;
         await _resetTab(tabId); // one reattach when Chrome invalidated the cached debugger during navigation
       }
       if (_rec[tabId] !== rec || rec.stopped || rec.navigationGeneration !== generation) return;
-      stage = 'install';
-      const installed = await installPrivacyMasks(tabId);
-      if (!installed.privacyMasked) { restoreFailure = { attempt: installed, attested: null }; throw new Error(PRIVACY_MASK_FAILURE_REASONS.has(installed.maskError) ? installed.maskError : 'injection-error'); }
-      stage = 'attest';
-      const live = await attestPrivacyMasks(tabId);
-      if (!live.privacyMasked) { restoreFailure = { attempt: live, attested: installed.documentId || null }; throw new Error(live.maskError || 'injection-error'); }
-      rec.lastMaskDocumentId = live.documentId || null;
+      if (rec.maskRequired !== false) {
+        stage = 'install';
+        const installed = await installPrivacyMasks(tabId, { maskMode: rec.maskMode || 'strict' });
+        if (!installed.privacyMasked) { restoreFailure = { attempt: installed, attested: null }; throw new Error(PRIVACY_MASK_FAILURE_REASONS.has(installed.maskError) ? installed.maskError : 'injection-error'); }
+        stage = 'attest';
+        const live = await attestPrivacyMasks(tabId);
+        if (!live.privacyMasked) { restoreFailure = { attempt: live, attested: installed.documentId || null }; throw new Error(live.maskError || 'injection-error'); }
+        rec.lastMaskDocumentId = live.documentId || null;
+      }
       rec.maskReadyForNewDocument = true;
       if (_overlay[tabId]) {
         try {
@@ -3825,7 +3988,28 @@ function recorderShutter(tabId, params, rec, lease) {
 // The injected scan: the one definition of which pixels must be covered, shared by
 // the re-sync tick, the pre-shutter sync and the post-shutter verification (the
 // installer leaves it on the isolated world's global for attestPrivacyMasks).
-async function installPrivacyMasks(tabId) {
+async function _verifyBlankTabViaCdp(tabId) {
+  try {
+    const tab = await _to("tabs.get", chrome.tabs.get(tabId), 1500);
+    const tabUrl = String((tab && (tab.url || tab.pendingUrl)) || "").trim().toLowerCase();
+    if (tabUrl !== "about:blank") return null;
+    await ensureDbg(tabId);
+    const ev = await _cmd(tabId, "Runtime.evaluate", {
+      expression: "JSON.stringify({ url: String(document.URL || ''), ready: String(document.readyState || ''), controls: document.querySelectorAll('input,textarea,select,iframe,frame,object,embed,fencedframe').length, iw: innerWidth || 0, ih: innerHeight || 0 })",
+      returnByValue: true,
+    });
+    const raw = ev && ev.result && ev.result.value;
+    if (typeof raw !== "string") return null;
+    const info = JSON.parse(raw);
+    if (String(info.url || "").trim().toLowerCase() !== "about:blank" || Number(info.controls) !== 0) return null;
+    return info;
+  } catch (_) {
+    return null;
+  }
+}
+async function installPrivacyMasks(tabId, opts) {
+  const rawMask = opts && typeof opts === "object" ? (opts.maskMode !== undefined ? opts.maskMode : opts.mask) : undefined;
+  const maskMode = rawMask === "secrets" ? "secrets" : "strict";
   // The user-origin pin sheet goes in first; without it the inline pins still hold
   // against every page stylesheet, and the render check judges the bytes either way.
   let pinned = false;
@@ -3838,7 +4022,8 @@ async function installPrivacyMasks(tabId) {
   try {
     const inj = await _to("installPrivacyMasks", chrome.scripting.executeScript({
       target: { tabId },
-      func: (layerId, secretSource, piiSource, piiTypes, maxRects, layerCss, boxCss, holdMs, closedSweepMs, reveal) => {
+      func: (layerId, secretSource, piiSource, piiTypes, maxRects, layerCss, boxCss, holdMs, closedSweepMs, reveal, maskMode) => {
+        const secretsOnly = maskMode === "secrets";
         const secretRe = new RegExp(secretSource, "i"), piiRe = new RegExp(piiSource, "i");
         // 1.6.11 revealTestData: a PII control (never a secret one) that holds test data stays
         // visible so a verifier can grade it — an email at a domain reserved for testing
@@ -3985,7 +4170,8 @@ async function installPrivacyMasks(tabId) {
               const name = String(el.localName || "");
               if (CONTROLS[name] === 1) {
                 const kind = privacyControlKind(el);
-                if (kind && !(kind === "pii" && testData(el))) { const rect = place(el.getBoundingClientRect(), ctx); if (rect) targets.push({ kind, rect }); }
+                const skipInSecrets = secretsOnly && (kind !== "secret" || (String(el.type || "").toLowerCase() !== "password" && !String(el.value == null ? "" : el.value).trim()));
+                if (kind && !skipInSecrets && !(kind === "pii" && testData(el))) { const rect = place(el.getBoundingClientRect(), ctx); if (rect) targets.push({ kind, rect }); }
               } else if (FRAMES[name] === 1) {
                 frames++;
                 visitFrame(el, ctx, depth);
@@ -4009,10 +4195,10 @@ async function installPrivacyMasks(tabId) {
             if (cs && (cs.visibility === "hidden" || cs.visibility === "collapse")) return;
             let doc = null;
             try { doc = el.contentDocument || null; } catch (_) { doc = null; }
-            // Unreadable (cross-origin, plugin, too deep): nothing inside it can be judged.
-            if (!doc || !doc.documentElement || depth >= MAX_DEPTH) { targets.push({ kind: "frame", rect: outer }); return; }
+            // Unreadable (cross-origin, plugin, too deep): covered whole only in 'strict' mode.
+            if (!doc || !doc.documentElement || depth >= MAX_DEPTH) { if (!secretsOnly) targets.push({ kind: "frame", rect: outer }); return; }
             if (!cs || !translatedOnly(el)) {
-              if (holdsPrivate(doc, depth + 1)) targets.push({ kind: "frame", rect: outer });
+              if (!secretsOnly && holdsPrivate(doc, depth + 1)) targets.push({ kind: "frame", rect: outer });
               return;
             }
             const pl = parseFloat(cs.paddingLeft) || 0, pt = parseFloat(cs.paddingTop) || 0;
@@ -4106,16 +4292,24 @@ async function installPrivacyMasks(tabId) {
       },
       args: [PRIVACY_MASK_LAYER_ID, SECRET_FIELD_SOURCE, PII_FIELD_SOURCE, PII_CONTROL_TYPES, PRIVACY_MASK_MAX_RECTS,
         PRIVACY_MASK_LAYER_CSS, PRIVACY_MASK_BOX_CSS, PRIVACY_MASK_HOLD_MS, PRIVACY_MASK_CLOSED_SWEEP_MS,
-        _rec[tabId] && _rec[tabId].revealTestData ? { values: _rec[tabId].revealTestData.values.slice(-200) } : null],
+        _rec[tabId] && _rec[tabId].revealTestData ? { values: _rec[tabId].revealTestData.values.slice(-200) } : null, maskMode],
     }), 2000);
     const result = inj && inj[0] && inj[0].result;
     if (!result) return { privacyMasked: false, maskedRects: [], maskedCount: 0 };
     return { privacyMasked: true, maskedRects: result.rects, maskedCount: result.masked, documentId: inj[0].documentId || null,
       maskPinned: pinned, maskTopLayer: result.topLayer === true };
   } catch (e) {
+    const msg = String((e && e.message) || e);
+    if (/Cannot access contents of url/i.test(msg)) {
+      const blank = await _verifyBlankTabViaCdp(tabId);
+      if (blank) {
+        return { privacyMasked: true, maskedRects: [], maskedCount: 0, documentId: "about:blank",
+          blankDocument: true, maskPinned: false, maskTopLayer: false };
+      }
+    }
     // Fail CLOSED: no attestation, so the bridge refuses to persist these bytes.
-    return { privacyMasked: false, maskedRects: [], maskedCount: 0, maskError: String((e && e.message) || e).slice(0, 120),
-      maskDiagnostic: privacyInjectionDiagnostic((e && e.message) || e) };
+    return { privacyMasked: false, maskedRects: [], maskedCount: 0, maskError: msg.slice(0, 120),
+      maskDiagnostic: privacyInjectionDiagnostic(msg) };
   }
 }
 // C2 — LIVE re-attestation. installPrivacyMasks is a statement about the past: a
@@ -4241,6 +4435,17 @@ async function attestPrivacyMasks(tabId, opts) {
       ...(result.render ? { renderGeometry: result.render } : {}) };
   } catch (e) {
     const message = String((e && e.message) || e);
+    if (/Cannot access contents of url/i.test(message)) {
+      const blank = await _verifyBlankTabViaCdp(tabId);
+      if (blank) {
+        const iw = Number(blank.iw) || 1280, ih = Number(blank.ih) || 800;
+        return {
+          privacyMasked: true, maskedRects: [], maskedCount: 0, documentId: "about:blank", blankDocument: true,
+          ...(mode === "hold" ? { holdToken: "blank-" + Date.now().toString(36), maskSerial: 0, maskTampered: 0, maskGeometry: "0:0" } : {}),
+          ...(mode === "verify" ? { renderGeometry: { boxes: [], iw, ih, cw: iw, ch: ih, vv: null, topLayer: 0, raised: [], viewTransition: false } } : {}),
+        };
+      }
+    }
     const reason = /timed out/i.test(message) ? "injection-timeout" : "injection-error";
     return { privacyMasked: false, maskedRects: [], maskedCount: 0, maskError: reason, maskDiagnostic: privacyInjectionDiagnostic(message),
       maskMessage: message.slice(0, 120) };
@@ -4429,10 +4634,19 @@ function _envController(tabId, create) {
       busy: () => (_rec[tabId] ? "a recording owns this tab: stop it before opening a frame window" : null),
       // C2: the frame window keeps only bytes proven masked, exactly like every other capture.
       privacy: {
-        install: () => (_rec[tabId] ? attestPrivacyMasks(tabId) : installPrivacyMasks(tabId)),
-        attest: (opts) => attestPrivacyMasks(tabId, opts),
+        install: (opts) => (_rec[tabId] && _rec[tabId].maskRequired !== false ? attestPrivacyMasks(tabId) : installPrivacyMasks(tabId, opts)),
+        attest: async (opts) => {
+          const res = await attestPrivacyMasks(tabId, opts);
+          // Entry frames.trial starts on about:blank then navigates to the target page;
+          // on the pre-window hold (never verifyOnly), install the mask on the newly-committed document.
+          if (opts && opts.hold && !opts.verifyOnly && !res.privacyMasked && res.maskError === "mask-missing") {
+            const installed = await installPrivacyMasks(tabId, opts);
+            if (installed && installed.privacyMasked) return attestPrivacyMasks(tabId, opts);
+          }
+          return res;
+        },
         renderCheck: (base64, mime, geo, quality) => maskRenderCheck(base64, mime, geo, quality),
-        remove: () => (_rec[tabId] ? Promise.resolve({ removed: false, keptForRecording: true }) : removePrivacyMasks(tabId)),
+        remove: () => (_rec[tabId] && _rec[tabId].maskRequired !== false ? Promise.resolve({ removed: false, keptForRecording: true }) : removePrivacyMasks(tabId)),
       },
     });
   }
@@ -4690,29 +4904,39 @@ async function screenshotMarks(tabId, opts) {
   let dataUrl = null;
   try {
     await ensureDbg(tabId);
-    // C2 — install masks before screenshot; skip capture without attestation. During a
-    // recording the recorder owns the mask: attest it, never reinstall or remove it.
-    const lease = beginRecordingMaskUse(tabId);
-    try {
-      const privacy = (lease.rec || (typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) ? await attestPrivacyMasks(tabId) : await installPrivacyMasks(tabId);
-      // C2 — install, then re-verify against the live page immediately before the shutter,
-      // and verify in place after it.
-      const live = privacy.privacyMasked ? await attestPrivacyMasks(tabId, { hold: true }) : privacy;
-      if (live.privacyMasked && !(lease.rec && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation))) {
-        const quality = (opts && opts.quality) || 70;
-        const shot = await _cmd(tabId, "Page.captureScreenshot", { format: 'jpeg', quality, captureBeyondViewport: false });
-        _bumpDbg(tabId);
-        const after = await attestPrivacyMasks(tabId, { verifyOnly: true, expect: live });
-        const unchanged = after.privacyMasked && (!live.documentId || after.documentId === live.documentId) &&
-          !(lease.rec && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation));
-        // The image is optional here, so a mask that did not render simply withholds it.
-        if (unchanged && shot && shot.data && (await maskRenderCheck(shot.data, 'image/jpeg', after.renderGeometry, quality)).ok) {
-          dataUrl = 'data:image/jpeg;base64,' + shot.data;
+    const rawMask = opts && typeof opts === "object" ? (opts.maskMode !== undefined ? opts.maskMode : opts.mask) : undefined;
+    const maskMode = rawMask === false || rawMask === "off" ? "off" : (rawMask === "secrets" ? "secrets" : "strict");
+    const quality = (opts && opts.quality) || 70;
+    if (maskMode === "off") {
+      const shot = await _cmd(tabId, "Page.captureScreenshot", { format: 'jpeg', quality, captureBeyondViewport: false });
+      _bumpDbg(tabId);
+      if (shot && shot.data) dataUrl = 'data:image/jpeg;base64,' + shot.data;
+    } else {
+      // C2 — install masks before screenshot; skip capture without attestation. During a
+      // recording the recorder owns the mask: attest it, never reinstall or remove it.
+      const lease = beginRecordingMaskUse(tabId);
+      const recHasMask = !!(lease.rec && lease.rec.maskRequired !== false);
+      try {
+        const privacy = (recHasMask || (typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) ? await attestPrivacyMasks(tabId) : await installPrivacyMasks(tabId, { maskMode });
+        // C2 — install, then re-verify against the live page immediately before the shutter,
+        // and verify in place after it.
+        const live = privacy.privacyMasked ? await attestPrivacyMasks(tabId, { hold: true }) : privacy;
+        if (live.privacyMasked && !(recHasMask && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation))) {
+          const shot = await _cmd(tabId, "Page.captureScreenshot", { format: 'jpeg', quality, captureBeyondViewport: false });
+          _bumpDbg(tabId);
+          const after = await attestPrivacyMasks(tabId, { verifyOnly: true, expect: live });
+          const unchanged = after.privacyMasked && (!live.documentId || after.documentId === live.documentId) &&
+            !(recHasMask && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation));
+          // The image is optional here, so a mask that did not render simply withholds it.
+          if (unchanged && shot && shot.data && (await maskRenderCheck(shot.data, 'image/jpeg', after.renderGeometry, quality)).ok) {
+            dataUrl = 'data:image/jpeg;base64,' + shot.data;
+          }
         }
+      } finally {
+        lease.release();
+        const activeRecMasked = !!(_rec[tabId] && _rec[tabId].maskRequired !== false);
+        if (!recHasMask && !activeRecMasked && !(typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) await removePrivacyMasks(tabId);
       }
-    } finally {
-      lease.release();
-      if (!lease.rec && !_rec[tabId] && !(typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) await removePrivacyMasks(tabId);
     }
   } catch (e) { /* image optional */ }
   try { await chrome.scripting.executeScript({ target: { tabId }, func: () => { const l = document.getElementById('__db_marks'); if (l) l.remove(); } }); } catch {}
@@ -5530,7 +5754,7 @@ async function _reapplyPermissionEmulation(tabId) {
 async function qaFillField(tabId, p) {
   // Keep this function self-contained: acceptance extracts the real function
   // into a VM. This source is pinned to the W2 vocabulary mirrored above.
-  const sensitive = new RegExp(String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass\b|\bsecret\b|\bpin\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|\btoken\b`, "i");
+  const sensitive = new RegExp(String.raw`password|passwd|passcode|pwd|(?:new|old|current|confirm|confirmation|repeat)[-_\s]*pass(?:word)?\b|\bpass(?!-(?:through|thru))\b|\bsecret\b|(?<![\w-])pin(?![\w-])|[-_\s]pin(?![\w-])|\bpin[-_]?(?:code|number|num)\b|otp|2fa|mfa|verification[-_\s]*code|api[-_\s]*(?:key|token)|authorization|bearer|cookie|session(?:[-_\s]*id)?|credit[-_\s]*card|card[-_\s]*number|cc[-_\s]*number|cvv|cvc|(?:access|refresh|id|auth|csrf|reset)[-_\s]*token\b|(?<!design[-_\s])(?<!css[-_\s])(?<!theme[-_\s])(?<!color[-_\s])(?<!spacing[-_\s])\btoken\b`, "i");
   const secretReport = (raw) => ({ redacted: true, present: raw != null && String(raw) !== "", length: raw == null ? null : String(raw).length });
   const sel = p.selector;
   const info = await chrome.scripting.executeScript({
@@ -6248,7 +6472,9 @@ async function _switchTab(tabId, ms) {
 //   navigate→act→waitFor→READ custom data→assert network — high-speed multistep, single round trip.
 // Long chains: pass envelope {timeout: <ms>} to POST /rpc (default 40s).
 async function detectChallenge(tabId) {
-  const observed = await chrome.scripting.executeScript({ target: { tabId }, func: () => {
+  let observed;
+  try {
+    observed = await chrome.scripting.executeScript({ target: { tabId }, func: () => {
     // 1.8 A1: also how each marker looks (size, shown or not), so an invisible reCAPTCHA in an ad does not stop the agent.
     const geo = (el) => {
       const r = el.getBoundingClientRect();
@@ -6272,7 +6498,14 @@ async function detectChallenge(tabId) {
     const selectors = [], marks = [];
     for (const selector of markers) { try { const el = document.querySelector(selector); if (el) { selectors.push(selector); marks.push({ selector, ...geo(el) }); } } catch (_) {} }
     return { iframeUrls, selectors, frames, marks, text: String(document.body && document.body.innerText || "").slice(0, 4000) };
-  } });
+    } });
+  } catch (error) {
+    if (/Cannot access contents of url/i.test(String((error && error.message) || error))) {
+      const blank = await _verifyBlankTabViaCdp(tabId);
+      if (blank) return { detected: false, type: null, blocking: false, blockers: [], passive: [], ref: null };
+    }
+    throw error;
+  }
   const markers = observed && observed[0] && observed[0].result || { iframeUrls: [], selectors: [], frames: [], marks: [], text: "" };
   const assessed = DragonChallengeVisibility.assessChallenge(markers);
   return { ...DragonChallenge.classifyChallenge(markers), blocking: assessed.blocking, blockers: assessed.blockers, passive: assessed.passive, ref: null };
@@ -6714,10 +6947,26 @@ async function qaDo(tabId, p) {
         else if (s.waitFor) { const r = await _waitForStep(tabId, s); results.push(r); if (!r.ok && s.required) return false; }
         else if (s.wait) { await _nap(Math.min(s.wait, 8000)); results.push({ step: "wait", ok: true, waited: s.wait }); }
         else if (s.goto != null) {
-          await chrome.tabs.update(tabId, { url: String(s.goto) });
-          const dl = Date.now() + Math.min(Number(s.timeoutMs) || 8000, 20000);
-          let ready = false; await _nap(300);
-          while (Date.now() < dl) { try { const inj = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.readyState }); if (inj && inj[0] && inj[0].result === "complete") { ready = true; break; } } catch (e) {} await _nap(250); }
+          const targetUrl = String(s.goto);
+          const isBlankTarget = targetUrl.trim().toLowerCase() === "about:blank";
+          let ready = false;
+          if (isBlankTarget) {
+            await ensureDbg(tabId);
+            await _cmd(tabId, "Page.navigate", { url: "about:blank" });
+            const dl = Date.now() + Math.min(Number(s.timeoutMs) || 4000, 10000);
+            await _nap(50);
+            while (Date.now() < dl) {
+              const blank = await _verifyBlankTabViaCdp(tabId);
+              if (blank && blank.ready === "complete") { ready = true; break; }
+              await _nap(100);
+            }
+          } else {
+            await chrome.tabs.update(tabId, { url: targetUrl });
+            const dl = Date.now() + Math.min(Number(s.timeoutMs) || 8000, 20000);
+            await _nap(300);
+            while (Date.now() < dl) { try { const inj = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.readyState }); if (inj && inj[0] && inj[0].result === "complete") { ready = true; break; } } catch (e) {} await _nap(250); }
+          }
+          if (_activeViewport[tabId]) { try { await _reapplyActiveViewport(tabId, { clearFirst: true }); } catch (_) {} }
           results.push({ step: "goto", ok: true, url: redactCapturedUrl(s.goto, SECRET_FIELD_RE), ready });
         }
         else if (s.assert) { const present = await _present(tabId, s.assert); const ok = present !== !!s.assert.absent;
@@ -7462,17 +7711,19 @@ async function dispatchRpcInner(method, params) {
       if (!tab) throw wrapErr(new Error(`Tab not found (${buildTag}, tabId=${tabId})`));
       mark("tabs.get:ok");
 
-      // C2 — opaque masks go up BEFORE either pixel path can read the page, and come
-      // down in the finally below whichever path returned or threw. The returned bytes
-      // carry the attestation so a consumer can tell masked pixels from raw ones.
-      const lease = beginRecordingMaskUse(tabId);
-      // C2 — every shutter below goes through this: the mask is re-verified against
-      // the live page immediately before the bytes are read, so a page that tore the
-      // layer down after install gets no image at all.
-      let attested = null;
+      const rawMask = params && typeof params === "object" ? (params.maskMode !== undefined ? params.maskMode : params.mask) : undefined;
+      const maskMode = rawMask === false || rawMask === "off" ? "off" : (rawMask === "secrets" ? "secrets" : "strict");
+      const maskRequired = maskMode !== "off";
+      // C2 — when masking is requested (secrets/strict), opaque masks go up BEFORE either pixel path
+      // can read the page and come down in finally. When maskMode === "off" (bridge default — agent
+      // decides), capture raw pixels directly with zero DOM mask injection.
+      const lease = maskRequired ? beginRecordingMaskUse(tabId) : { rec: null, generation: 0, release() {} };
+      const recHasMask = !!(lease.rec && lease.rec.maskRequired !== false);
+      let attested = maskRequired ? null : { privacyMasked: false, maskedRects: [] };
       const attest = async () => {
+        if (!maskRequired) return attested;
         attested = await attestPrivacyMasks(tabId, { hold: true });
-        if (!attested.privacyMasked || (lease.rec && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation))) {
+        if (!attested.privacyMasked || (recHasMask && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation))) {
           const e = new Error('C2_MASK_FAILED: mask re-attestation failed (' + (attested.maskError || 'unknown') + '); capture refused');
           e.code = 'C2_MASK_FAILED';
           throw e;
@@ -7481,9 +7732,10 @@ async function dispatchRpcInner(method, params) {
         return attested;
       };
       const attestAfterShutter = async (before) => {
+        if (!maskRequired) return;
         const after = await attestPrivacyMasks(tabId, { verifyOnly: true, expect: before });
         const documentChanged = !!(before.documentId && after.documentId !== before.documentId);
-        const recordingMoved = !!(lease.rec && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation));
+        const recordingMoved = !!(recHasMask && (lease.rec.maskNavigating || lease.rec.navigationGeneration !== lease.generation));
         if (!after.privacyMasked || documentChanged || recordingMoved) {
           const e = new Error('C2_MASK_FAILED: mask or document changed during capture; bytes refused'); e.code = 'C2_MASK_FAILED';
           // An intact mask that missed a control which moved under the shutter (an animation, a transition): the
@@ -7496,6 +7748,7 @@ async function dispatchRpcInner(method, params) {
       // C2 — and the bytes themselves: every box attested across the shutter must show
       // as mask black in the captured image, or the image is refused (no fallback shutter).
       const assertMaskRendered = async (base64, mime) => {
+        if (!maskRequired) return;
         const render = await maskRenderCheck(base64, mime, attested && attested.renderGeometry, quality);
         if (!render.ok) {
           const e = new Error('C2_MASK_FAILED: mask did not render in the captured image (' + render.reason +
@@ -7505,13 +7758,17 @@ async function dispatchRpcInner(method, params) {
         mark(`privacy:rendered=${render.checked}`);
       };
       try {
-        const privacy = (lease.rec || (typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) ? await attestPrivacyMasks(tabId) : await installPrivacyMasks(tabId);
-        mark(`privacy:masked=${privacy.maskedCount}`);
-        // C2 — refuse all byte paths when the mask is not attested.
-        if (!privacy.privacyMasked) {
-          const e = new Error('C2_MASK_FAILED: mask not attested; capture refused');
-          e.code = 'C2_MASK_FAILED';
-          throw wrapErr(e);
+        if (maskRequired) {
+          const privacy = (recHasMask || (typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) ? await attestPrivacyMasks(tabId) : await installPrivacyMasks(tabId, { maskMode });
+          mark(`privacy:masked=${privacy.maskedCount}`);
+          // C2 — refuse all byte paths when the mask is not attested.
+          if (!privacy.privacyMasked) {
+            const e = new Error('C2_MASK_FAILED: mask not attested; capture refused');
+            e.code = 'C2_MASK_FAILED';
+            throw wrapErr(e);
+          }
+        } else {
+          mark("privacy:off");
         }
         // ── Path 1: chrome.debugger (preferred) ─────────────────────────────
         const hasDebugger = !!(chrome.debugger && chrome.debugger.attach);
@@ -7596,6 +7853,7 @@ async function dispatchRpcInner(method, params) {
               build: buildTag,
               trace,
               privacyMasked: attested.privacyMasked,
+              maskMode,
               maskedRects: attested.maskedRects,
               ...(shaped.scaled ? { scaled: shaped.scaled } : {}),
               ...dom,
@@ -7661,10 +7919,11 @@ async function dispatchRpcInner(method, params) {
           fallbackDom = domIdentityFields(fallbackDomBefore.state, fallbackDomAfter.state, fallbackDomAfter.error || fallbackDomBefore.error);
         }
         return { dataUrl, via: `captureVisibleTab/${buildTag}`, build: buildTag, trace,
-          privacyMasked: attested.privacyMasked, maskedRects: attested.maskedRects, ...(fallbackShaped.scaled ? { scaled: fallbackShaped.scaled } : {}), ...fallbackDom };
+          privacyMasked: attested.privacyMasked, maskMode, maskedRects: attested.maskedRects, ...(fallbackShaped.scaled ? { scaled: fallbackShaped.scaled } : {}), ...fallbackDom };
       } finally {
         lease.release();
-        if (!lease.rec && !_rec[tabId] && !(typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) await removePrivacyMasks(tabId);
+        const activeRecMasked = !!(_rec[tabId] && _rec[tabId].maskRequired !== false);
+        if (maskRequired && !recHasMask && !activeRecMasked && !(typeof _envMaskOwned === "function" && _envMaskOwned(tabId))) await removePrivacyMasks(tabId);
       }
     }
 
@@ -7857,8 +8116,8 @@ async function dispatchRpcInner(method, params) {
       // B2 measurement primitive. resolveScreenshotInput accepts a B0 evidence ref
       // or an inline dataUrl; an omitted current captures the controlled tab once.
       // Core returns measurements only — no verdict, no macro policy.
-      const baseline = await resolveScreenshotInput(params.tabId, params.baseline, { captureIfMissing: false });
-      const current = await resolveScreenshotInput(params.tabId, params.current, { captureIfMissing: true });
+      const baseline = await resolveScreenshotInput(params.tabId, params.baseline, { captureIfMissing: false, maskMode: params.maskMode, mask: params.mask });
+      const current = await resolveScreenshotInput(params.tabId, params.current, { captureIfMissing: true, maskMode: params.maskMode, mask: params.mask });
       return await computeVisualDiff(baseline, current, params.threshold);
     }
     case "correlateRun": {
@@ -8006,8 +8265,12 @@ async function dispatchRpcInner(method, params) {
         if (inj && inj[0] && inj[0].result) { vw = inj[0].result.w; vh = inj[0].result.h; }
       } catch {}
       const quality = typeof params.quality === "number" ? params.quality : 70;
+      const rawMask = params && typeof params === "object" ? (params.maskMode !== undefined ? params.maskMode : params.mask) : undefined;
+      const maskMode = rawMask === false || rawMask === "off" ? "off" : (rawMask === "secrets" ? "secrets" : "strict");
+      const maskRequired = maskMode !== "off";
       const r = _rec[tabId] = { recId, startedAt: Date.now(), seq: 0, timer: null, hbTimer: null, vw, vh, tw, th, dsf: Number(params.deviceScaleFactor) || 1, mobile: params.mobile === true,
         busy: false, screencastOn: false, viewportSetByRec, lastFrameAt: 0,
+        maskMode, maskRequired,
         // 1.6.11 revealTestData (opt-in): PII controls holding test data stay visible. The values
         // Dragon typed live here, in memory only, and die with the recording.
         revealTestData: params.revealTestData === true ? { values: [] } : null,
@@ -8015,29 +8278,35 @@ async function dispatchRpcInner(method, params) {
         maxWidth: Number(params.maxWidth) > 0 ? Math.round(Number(params.maxWidth)) : null, scaledFrames: 0,
         captureAttempts: 0, captureErrors: 0, pushAttempts: 0, pushErrors: 0, lastCaptureError: null, lastPushError: null };
       const s = _dbg[tabId]; if (s) clearTimeout(s.idleTimer); // don't idle-detach mid-recording
-      // C2 — the mask goes up BEFORE the first frame and stays up for the whole
-      // recording (the in-page layer re-syncs itself as the page moves). Every pushed
-      // frame carries the attestation; without it the bridge refuses to write it.
-      let privacy;
-      try { privacy = await installPrivacyMasks(tabId); }
-      catch (error) {
-        delete _rec[tabId];
-        if (viewportSetByRec) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch {} }
-        try { await removePrivacyMasks(tabId); } catch {}
-        throw error;
+      if (maskRequired) {
+        // C2 — the mask goes up BEFORE the first frame and stays up for the whole
+        // recording (the in-page layer re-syncs itself as the page moves). Every pushed
+        // frame carries the attestation; without it the bridge refuses to write it.
+        let privacy;
+        try { privacy = await installPrivacyMasks(tabId, { maskMode }); }
+        catch (error) {
+          delete _rec[tabId];
+          if (viewportSetByRec) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch {} }
+          try { await removePrivacyMasks(tabId); } catch {}
+          throw error;
+        }
+        // C2 — refuse recording before the first frame when the mask is not attested.
+        if (!privacy.privacyMasked) {
+          delete _rec[tabId];
+          if (viewportSetByRec) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch {} }
+          await removePrivacyMasks(tabId);
+          const e = new Error('C2_MASK_FAILED: mask not attested; recording refused');
+          e.code = 'C2_MASK_FAILED';
+          throw e;
+        }
+        r.privacyMasked = privacy.privacyMasked;
+        r.maskedRects = privacy.maskedRects;
+        r.lastMaskDocumentId = privacy.documentId || null;
+      } else {
+        r.privacyMasked = false;
+        r.maskedRects = [];
+        r.lastMaskDocumentId = null;
       }
-      // C2 — refuse recording before the first frame when the mask is not attested.
-      if (!privacy.privacyMasked) {
-        delete _rec[tabId];
-        if (viewportSetByRec) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch {} }
-        await removePrivacyMasks(tabId);
-        const e = new Error('C2_MASK_FAILED: mask not attested; recording refused');
-        e.code = 'C2_MASK_FAILED';
-        throw e;
-      }
-      r.privacyMasked = privacy.privacyMasked;
-      r.maskedRects = privacy.maskedRects;
-      r.lastMaskDocumentId = privacy.documentId || null;
       // grab() = a single frame from the CURRENT compositor surface. With an explicit size the
       // emulated surface is already tw×th, so an explicit (0,0) document clip is both unnecessary
       // and wrong after scroll: it keeps recording the top of the document while input/masks use
@@ -8053,12 +8322,9 @@ async function dispatchRpcInner(method, params) {
           if (rec.maskNavigating || rec.navigationGeneration !== lease.generation) {
             recordRecordingNavigationSkip(rec, 'before-shutter'); return false;
           }
-          // C2 — re-attest the mask against the live page for EVERY frame. A page that
-          // removed the layer after _recStart gets its frames dropped here, so no raw
-          // byte crosses the WS. The dropped frame leaves lastFrameAt stale, so the
-          // min-fps heartbeat simply tries again once the layer's re-sync heals it.
-          let live = await attestPrivacyMasks(tabId, { hold: true });
-          if (!live.privacyMasked) {
+          const recMasked = rec.maskRequired !== false;
+          let live = recMasked ? await attestPrivacyMasks(tabId, { hold: true }) : { privacyMasked: false, maskedRects: [] };
+          if (recMasked && !live.privacyMasked) {
             let tabStatus = 'unknown';
             try { tabStatus = (await chrome.tabs.get(tabId)).status || 'unknown'; } catch {}
             // Every failure reason gets the same browser-proven navigation check: a new
@@ -8081,7 +8347,7 @@ async function dispatchRpcInner(method, params) {
           // Only a frame that is still in its starting navigation generation may move the
           // attested document forward; a late answer from the old document must never
           // overwrite the new document the mask restore attested in the meantime.
-          if (!rec.maskNavigating && rec.navigationGeneration === lease.generation) {
+          if (recMasked && !rec.maskNavigating && rec.navigationGeneration === lease.generation) {
             rec.lastMaskDocumentId = live.documentId || rec.lastMaskDocumentId || null;
           }
           const shotParams = { format: "jpeg", quality, fromSurface: true, captureBeyondViewport: false };
@@ -8101,15 +8367,17 @@ async function dispatchRpcInner(method, params) {
             if (rec.maskNavigating || rec.navigationGeneration !== lease.generation) {
               recordRecordingNavigationSkip(rec, 'stale-detach-navigation'); return false;
             }
-            const attestedBeforeReattach = live.documentId || attestedAtGrabStart;
-            live = await attestPrivacyMasks(tabId, { hold: true });
-            if (!live.privacyMasked) {
-              const proof = await recordingNavigationProof(rec, lease, attestedBeforeReattach, live);
-              if (proof) {
-                recordRecordingNavigationSkip(rec, proof === 'document' ? 'document-changed' : 'stale-detach-navigation'); return false;
+            if (recMasked) {
+              const attestedBeforeReattach = live.documentId || attestedAtGrabStart;
+              live = await attestPrivacyMasks(tabId, { hold: true });
+              if (!live.privacyMasked) {
+                const proof = await recordingNavigationProof(rec, lease, attestedBeforeReattach, live);
+                if (proof) {
+                  recordRecordingNavigationSkip(rec, proof === 'document' ? 'document-changed' : 'stale-detach-navigation'); return false;
+                }
+                recordPrivacyMaskFailure(rec, live.maskError);
+                const retryError = new Error('C2_MASK_FAILED: mask unavailable after debugger reattach'); retryError.code = 'C2_MASK_FAILED'; throw retryError;
               }
-              recordPrivacyMaskFailure(rec, live.maskError);
-              const retryError = new Error('C2_MASK_FAILED: mask unavailable after debugger reattach'); retryError.code = 'C2_MASK_FAILED'; throw retryError;
             }
             shot = await recorderShutter(tabId, shotParams, rec, lease);
           }
@@ -8120,40 +8388,42 @@ async function dispatchRpcInner(method, params) {
           if (rec.maskNavigating || rec.navigationGeneration !== lease.generation) {
             recordRecordingNavigationSkip(rec, 'during-shutter'); return false;
           }
-          const after = await attestPrivacyMasks(tabId, { verifyOnly: true, expect: live });
-          // An intact mask that missed a control which moved under the shutter: those
-          // bytes are dropped, and nothing was tampered with.
-          if (!after.privacyMasked && after.maskError === 'mask-moved' && (!live.documentId || after.documentId === live.documentId)) {
-            recordRecordingNavigationSkip(rec, 'mask-moved'); return false;
-          }
-          if (!after.privacyMasked || (live.documentId && after.documentId !== live.documentId)) {
-            // The shutter's bytes are dropped in every branch here. A commit that
-            // landed during the shutter (new documentId, or the generation bump that
-            // trails it) is a navigation gap; the same document losing its mask is not.
-            const proof = await recordingNavigationProof(rec, lease, live.documentId, after);
-            if (proof) {
-              recordRecordingNavigationSkip(rec, proof === 'document' ? 'document-changed' : 'after-shutter'); return false;
+          if (recMasked) {
+            const after = await attestPrivacyMasks(tabId, { verifyOnly: true, expect: live });
+            // An intact mask that missed a control which moved under the shutter: those
+            // bytes are dropped, and nothing was tampered with.
+            if (!after.privacyMasked && after.maskError === 'mask-moved' && (!live.documentId || after.documentId === live.documentId)) {
+              recordRecordingNavigationSkip(rec, 'mask-moved'); return false;
             }
-            recordPrivacyMaskFailure(rec, after.maskError || 'mask-missing');
-            const error = new Error('C2_MASK_FAILED: mask or document changed during frame capture'); error.code = 'C2_MASK_FAILED'; throw error;
-          }
-          if (rec.maskNavigating || rec.navigationGeneration !== lease.generation) {
-            recordRecordingNavigationSkip(rec, 'after-shutter'); return false;
-          }
-          // The frame's own bytes: every box attested across the shutter must be mask black
-          // in this very image. With nothing of the page's in the top layer and no view
-          // transition on screen, a box that did not paint is a privacy failure; with one, the
-          // page's own content may sit above an intact mask, so the frame is only dropped.
-          const render = await maskRenderCheck(shot.data, "image/jpeg", after.renderGeometry, quality);
-          if (!render.ok) {
-            if (render.reason === "mask-not-rendered" && !render.overlap) {
-              recordPrivacyMaskFailure(rec, "mask-not-rendered");
-              const error = new Error("C2_MASK_FAILED: mask did not render in the captured frame (box " + render.box + ", " +
-                render.outliers + "/" + render.pixels + " px)");
-              error.code = "C2_MASK_FAILED"; throw error;
+            if (!after.privacyMasked || (live.documentId && after.documentId !== live.documentId)) {
+              // The shutter's bytes are dropped in every branch here. A commit that
+              // landed during the shutter (new documentId, or the generation bump that
+              // trails it) is a navigation gap; the same document losing its mask is not.
+              const proof = await recordingNavigationProof(rec, lease, live.documentId, after);
+              if (proof) {
+                recordRecordingNavigationSkip(rec, proof === 'document' ? 'document-changed' : 'after-shutter'); return false;
+              }
+              recordPrivacyMaskFailure(rec, after.maskError || 'mask-missing');
+              const error = new Error('C2_MASK_FAILED: mask or document changed during frame capture'); error.code = 'C2_MASK_FAILED'; throw error;
             }
-            recordRecordingNavigationSkip(rec, render.reason === "mask-not-rendered" ? "top-layer-overlap" : "render-unverified");
-            return false;
+            if (rec.maskNavigating || rec.navigationGeneration !== lease.generation) {
+              recordRecordingNavigationSkip(rec, 'after-shutter'); return false;
+            }
+            // The frame's own bytes: every box attested across the shutter must be mask black
+            // in this very image. With nothing of the page's in the top layer and no view
+            // transition on screen, a box that did not paint is a privacy failure; with one, the
+            // page's own content may sit above an intact mask, so the frame is only dropped.
+            const render = await maskRenderCheck(shot.data, "image/jpeg", after.renderGeometry, quality);
+            if (!render.ok) {
+              if (render.reason === "mask-not-rendered" && !render.overlap) {
+                recordPrivacyMaskFailure(rec, "mask-not-rendered");
+                const error = new Error("C2_MASK_FAILED: mask did not render in the captured frame (box " + render.box + ", " +
+                  render.outliers + "/" + render.pixels + " px)");
+                error.code = "C2_MASK_FAILED"; throw error;
+              }
+              recordRecordingNavigationSkip(rec, render.reason === "mask-not-rendered" ? "top-layer-overlap" : "render-unverified");
+              return false;
+            }
           }
           // R1f: shrunk only now, after this very byte passed the mask render check.
           let frameData = shot.data;
@@ -8161,8 +8431,8 @@ async function dispatchRpcInner(method, params) {
           if (_rec[tabId] === rec && !rec.stopped) {
             rec.pushAttempts++;
             const pushed = _wsPush({ type: "recFrame", recId: rec.recId, seq: rec.seq, t: Date.now() - rec.startedAt,
-              data: frameData, privacyMasked: true,
-              ...(rec.seq === 0 || live.maskedRects.length ? { maskedRects: live.maskedRects } : {}),
+              data: frameData, privacyMasked: recMasked, maskMode: rec.maskMode || (recMasked ? "strict" : "off"),
+              ...(rec.seq === 0 || (live.maskedRects && live.maskedRects.length) ? { maskedRects: live.maskedRects || [] } : {}),
               meta: rec.seq === 0 ? { deviceWidth: rec.vw, deviceHeight: rec.vh } : undefined });
             if (!pushed || pushed.ok !== true) {
               rec.pushErrors++;
@@ -8206,12 +8476,12 @@ async function dispatchRpcInner(method, params) {
         // A failed start must not leave the page wearing Dragon's mask.
         delete _rec[tabId];
         if (viewportSetByRec) { try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); } catch {} }
-        await removePrivacyMasks(tabId);
+        if (maskRequired) await removePrivacyMasks(tabId);
         throw startErr;
       }
       return { ok: true, recId, tabId, minFps,
         mode: viewportSetByRec ? "surface-fixed" : "screenshot",
-        privacyMasked: r.privacyMasked, maskedRects: r.maskedRects,
+        privacyMasked: r.privacyMasked, maskMode, maskedRects: r.maskedRects,
         viewport: { deviceWidth: vw, deviceHeight: vh }, aspect: params.aspect || (viewportSetByRec ? (tw + "x" + th) : null) };
     }
 
@@ -8286,11 +8556,14 @@ async function _recPageCleanup(tabId, page) {
     try { await _cmd(tabId, "Emulation.clearDeviceMetricsOverride"); }
     catch (e) { cleanup.errors.push("clearDeviceMetricsOverride: " + String((e && e.message) || e).slice(0, 80)); }
   }
-  // C2 — stop always tries to restore the page, even with no live rec, and reports
-  // truthfully whether it managed to. A failed removal is NOT reported as clean.
-  const removal = await removePrivacyMasks(tabId);
-  cleanup.masksRemoved = removal.removed === true;
-  if (!cleanup.masksRemoved) cleanup.errors.push("removePrivacyMasks: " + (removal.error || "not confirmed"));
+  // C2 — stop restores the page when a mask was installed; unmasked recordings installed none.
+  if (page && page.maskRequired === false) {
+    cleanup.masksRemoved = true;
+  } else {
+    const removal = await removePrivacyMasks(tabId);
+    cleanup.masksRemoved = removal.removed === true;
+    if (!cleanup.masksRemoved) cleanup.errors.push("removePrivacyMasks: " + (removal.error || "not confirmed"));
+  }
   _bumpDbg(tabId); // restore normal idle-detach lifecycle
   return { capturesStopped: cleanup.capturesStopped, masksRemoved: cleanup.masksRemoved,
     errors: cleanup.errors, ok: cleanup.masksRemoved && cleanup.errors.length === 0,
@@ -8332,7 +8605,7 @@ async function _recStopRecorder(tabId, r) {
       captureAttempts: r.captureAttempts || 0, captureErrors: r.captureErrors || 0, pushAttempts: r.pushAttempts || 0, pushErrors: r.pushErrors || 0,
       navigationSkips: r.navigationSkips || 0, navigationSkipReasons: r.navigationSkipReasons || {},
       lastCaptureError: r.lastCaptureError || null, lastPushError: r.lastPushError || null };
-    page = { screencastOn: !!r.screencastOn, viewportSetByRec: !!r.viewportSetByRec };
+    page = { screencastOn: !!r.screencastOn, viewportSetByRec: !!r.viewportSetByRec, maskRequired: r.maskRequired !== false };
     // The verdict exists from here on: a retry that arrives while the page cleanup
     // below is still running (or after it hung) gets it, and finishes the cleanup.
     _rememberRecStop(String(r.recId), { ...telemetry, cleanup: { capturesStopped: true, masksRemoved: false, errors: [], ok: false,
